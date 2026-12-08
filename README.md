@@ -102,11 +102,24 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 1. 在 GitHub 新建仓库，把本工程全部文件（**含隐藏的 `.github` 目录与 `gradle/wrapper/gradle-wrapper.jar`**）推到 `main` 或 `master` 分支。
 2. 推送后自动触发，也可在仓库 **Actions** 页手动点「Run workflow」。
 3. 构建成功后，在该次运行的 **Artifacts** 里下载 `ht-server-apk`：
-   - `app-debug.apk` — 已签名，**可直接安装**（推荐先用它）。
-   - `app-release-unsigned.apk` — 未签名，需自行签名后才能安装。
+   - `ht-server-release-signed.apk` — 用你配置的密钥签名，**可直接安装**（配好 Secrets 后产出，推荐）。
+   - `app-debug.apk` — 调试签名，可直接安装。
+   - `app-release-unsigned.apk` — 未签名（未配置签名 Secrets 时才有）。
 4. Workflow 使用 JDK 17 + Android SDK 34 构建 AGP 8.1.4 / Gradle 8.2；首次约 3–5 分钟，依赖会被缓存加速。
 
-> 若把本工程作为**子目录**放进已有仓库，需要同步修改 `build.yml` 里的 `cache-dependency-path` 与执行路径（在对应步骤加 `working-directory:` 指向子目录）；作为独立仓库根目录则无需改动，开箱即用。
+#### 配置 APK 签名密钥（让 release 自动签名）
+
+签名密钥不进仓库，而是放在 GitHub Secrets：
+
+1. 在你提供的 `signing_secrets.txt` 里拿到两项值（密钥已生成好，无需自己生成）。
+2. 仓库页面 → **Settings → Secrets and variables → Actions → New repository secret**，添加两条：
+   - `KEYSTORE_BASE64` = 那一长串 base64（约 3000 字符，整行完整复制，别漏字符）。
+   - `KEYSTORE_PASSWORD` = 密码串。
+3. 重新运行 workflow，签名步骤会把密钥解码、对 release 签名并验证，产出 `ht-server-release-signed.apk`；未配置或 fork 的 PR 中会自动跳过签名，不阻塞构建。
+
+> 密钥别名固定为 `htserver`，已写在 workflow 里，无需配置。密钥库为 JKS / RSA 2048 / 有效期 10000 天。
+> **密钥一旦丢失将无法给同一应用升级覆盖安装**，请妥善保存 `signing_secrets.txt` 与 `ht-release.jks`。
+> 若把本工程作为**子目录**放进已有仓库，需要同步修改 `build.yml` 里的执行路径（在对应步骤加 `working-directory:` 指向子目录）；作为独立仓库根目录则无需改动，开箱即用。
 
 ### 方式 B：本地 Android Studio 构建
 

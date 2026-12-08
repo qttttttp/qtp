@@ -28,13 +28,21 @@ jobs:
           # 缓存 Gradle 依赖与 wrapper 发行版，加速后续构建
           cache: gradle
 
-      - name: 设置 Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: 接受 SDK 许可并安装编译组件
+      # 不使用 android-actions/setup-android@v3：
+      # 该 action 会强制安装已废弃的 'tools' 包，新版 cmdline-tools 下会报
+      # "Failed to find package 'tools'" 并以退出码 1 崩溃。
+      # ubuntu runner 自带完整 Android SDK，直接用自带 sdkmanager 安装编译组件即可。
+      - name: 安装 Android SDK 编译组件
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          SM="$(command -v sdkmanager || true)"
+          if [ -z "$SM" ]; then
+            SM="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          echo "使用 sdkmanager: $SM"
+          yes | "$SM" --licenses > /dev/null 2>&1 || true
+          "$SM" "platforms;android-34" "build-tools;34.0.0"
+          echo "已安装组件："
+          "$SM" --list_installed 2>/dev/null | grep -E "platforms;android-34|build-tools;34.0.0" || true
 
       - name: 赋予 gradlew 执行权限
         run: chmod +x ./gradlew
@@ -42,16 +50,38 @@ jobs:
       - name: 编译 APK（debug + release）
         run: ./gradlew --no-daemon assembleDebug assembleRelease
 
+      # 用仓库 Secrets 里的 JKS 密钥给 release APK 签名。
+      # 未配置 Secrets 时自动跳过（release 保持未签名），不影响构建。
+      - name: 签名 release APK（密钥来自 GitHub Secrets）
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "未配置签名 Secrets，跳过 signing（release 保持未签名）"
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > /tmp/ht-release.jks
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED="app/build/outputs/apk/release/ht-server-release-signed.apk"
+          "$BT/zipalign" -f 4 "$UNSIGNED" /tmp/ht-aligned.apk
+          "$BT/apksigner" sign --ks /tmp/ht-release.jks \
+            --ks-pass pass:"$KS_PASS" --key-pass pass:"$KS_PASS" \
+            --ks-key-alias htserver --out "$SIGNED" /tmp/ht-aligned.apk
+          "$BT/apksigner" verify --verbose "$SIGNED"
+          ls -lh "$SIGNED"
+
       - name: 列出产物
         run: find app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} \;
 
-      # debug 已签名可直接安装；release 未签名（需自行签名后安装）
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
           name: ht-server-apk
           path: |
             app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/ht-server-release-signed.apk
+            app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
