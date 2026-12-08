@@ -1,0 +1,204 @@
+package com.htserver;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 轻量 HTTP 服务：基于 JDK ServerSocket，零第三方依赖（安卓 4.0 无兼容问题）。
+ * 只实现客户端需要的 POST 表单 + GET 静态文件；每次响应后关闭连接。
+ */
+public abstract class TinyHttpServer {
+    private final int port;
+    private ServerSocket serverSocket;
+    private ExecutorService pool;
+    private volatile boolean running = false;
+
+    protected TinyHttpServer(int port) {
+        this.port = port;
+    }
+
+    public int port() {
+        return port;
+    }
+
+    public void start() throws IOException {
+        ServerSocket ss = new ServerSocket();
+        ss.setReuseAddress(true);
+        ss.bind(new InetSocketAddress(port)); // 监听所有网卡，手机/电视同 WiFi 可访问
+        serverSocket = ss;
+        pool = Executors.newFixedThreadPool(8);
+        running = true;
+        Thread accept = new Thread(new AcceptLoop(), "ht-http-" + port);
+        accept.setDaemon(true);
+        accept.start();
+        L.i("HTTP 服务已启动 :" + port);
+    }
+
+    public void stop() {
+        running = false;
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (IOException ignored) {
+        }
+        if (pool != null) pool.shutdownNow();
+        L.i("HTTP 服务已停止 :" + port);
+    }
+
+    private class AcceptLoop implements Runnable {
+        public void run() {
+            while (running) {
+                try {
+                    final Socket s = serverSocket.accept();
+                    pool.execute(new Runnable() {
+                        public void run() {
+                            serve(s);
+                        }
+                    });
+                } catch (IOException e) {
+                    if (running) L.e("accept :" + port + " -> " + e);
+                }
+            }
+        }
+    }
+
+    private void serve(Socket s) {
+        try {
+            s.setSoTimeout(6000);
+            InputStream in = s.getInputStream();
+            String requestLine = readLine(in);
+            if (requestLine == null || requestLine.length() == 0) return;
+
+            String[] parts = requestLine.split(" ");
+            String method = parts.length > 0 ? parts[0] : "GET";
+            String path = parts.length > 1 ? parts[1] : "/";
+
+            String contentType = "";
+            int contentLength = 0;
+            String line;
+            while ((line = readLine(in)) != null && line.length() > 0) {
+                String low = line.toLowerCase(Locale.US);
+                if (low.startsWith("content-length:")) {
+                    try {
+                        contentLength = Integer.parseInt(line.substring(line.indexOf(':') + 1).trim());
+                    } catch (NumberFormatException ignored) {
+                    }
+                } else if (low.startsWith("content-type:")) {
+                    contentType = line.substring(line.indexOf(':') + 1).trim();
+                }
+            }
+            if (contentLength < 0) contentLength = 0;
+            if (contentLength > 1024 * 1024) contentLength = 1024 * 1024; // 防超大 body
+
+            byte[] bodyBytes = new byte[contentLength];
+            int off = 0;
+            while (off < contentLength) {
+                int n = in.read(bodyBytes, off, contentLength - off);
+                if (n < 0) break;
+                off += n;
+            }
+            String body = new String(bodyBytes, 0, off, "UTF-8");
+
+            String query = "";
+            int q = path.indexOf('?');
+            if (q >= 0) {
+                query = path.substring(q + 1);
+                path = path.substring(0, q);
+            }
+            try {
+                path = URLDecoder.decode(path, "UTF-8");
+            } catch (Exception ignored) {
+            }
+
+            Map<String, String> params = new HashMap<String, String>();
+            parseParams(query, params);
+            if (contentType.contains("x-www-form-urlencoded")) parseParams(body, params);
+
+            Response resp = handle(method, path, params, body);
+            write(s.getOutputStream(), resp);
+        } catch (Throwable t) {
+            L.e("HTTP 处理异常 :" + port + " -> " + t);
+        } finally {
+            try {
+                s.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    protected abstract Response handle(String method, String path,
+                                       Map<String, String> params, String body);
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') break;
+            if (b != '\r') baos.write(b);
+            if (baos.size() > 8192) break;
+        }
+        if (b == -1 && baos.size() == 0) return null;
+        return baos.toString("UTF-8");
+    }
+
+    private static void parseParams(String s, Map<String, String> out) {
+        if (s == null || s.length() == 0) return;
+        for (String pair : s.split("&")) {
+            int i = pair.indexOf('=');
+            if (i < 0) continue;
+            try {
+                out.put(URLDecoder.decode(pair.substring(0, i), "UTF-8"),
+                        URLDecoder.decode(pair.substring(i + 1), "UTF-8"));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void write(OutputStream os, Response r) throws IOException {
+        String reason;
+        if (r.status == 200) reason = "OK";
+        else if (r.status == 204) reason = "No Content";
+        else if (r.status == 404) reason = "Not Found";
+        else if (r.status == 405) reason = "Method Not Allowed";
+        else reason = "Error";
+        StringBuilder head = new StringBuilder();
+        head.append("HTTP/1.1 ").append(r.status).append(' ').append(reason).append("\r\n");
+        head.append("Content-Type: ").append(r.contentType).append("\r\n");
+        head.append("Content-Length: ").append(r.data.length).append("\r\n");
+        head.append("Connection: close\r\n\r\n");
+        os.write(head.toString().getBytes("UTF-8"));
+        os.write(r.data);
+        os.flush();
+    }
+
+    public static final class Response {
+        public final int status;
+        public final String contentType;
+        public final byte[] data;
+
+        private Response(int status, String contentType, byte[] data) {
+            this.status = status;
+            this.contentType = contentType;
+            this.data = data;
+        }
+
+        public static Response text(int status, String s) {
+            return new Response(status, "text/plain; charset=UTF-8",
+                    s == null ? new byte[0] : s.getBytes(java.nio.charset.Charset.forName("UTF-8")));
+        }
+
+        public static Response png(int status, byte[] b) {
+            return new Response(status, "image/png", b == null ? new byte[0] : b);
+        }
+    }
+}

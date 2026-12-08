@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ht服务端</string>
+    <string name="a11y_label">ht遥控无障碍服务</string>
+    <string name="a11y_desc">开启后可在无需 root 的情况下模拟点击、滑动、按键与截图，用于手机遥控本机。</string>
+    <string name="ime_label">ht遥控输入法（数字/文字输入用）</string>
+</resources>

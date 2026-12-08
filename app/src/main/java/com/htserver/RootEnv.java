@@ -1,0 +1,107 @@
+package com.htserver;
+
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 环境能力检测。针对「root 不确定」的设备，启动时探测一次，
+ * 界面显示哪些功能可用；命令分发时按能力降级，不假装成功。
+ */
+public final class RootEnv {
+    public boolean root = false;
+    public boolean inputKeyevent = false;
+    public boolean inputTap = false;
+    public boolean inputSwipe = false;
+    public boolean inputText = false;
+    public boolean inputLongpress = false;
+    public boolean screencap = false;
+    public boolean sendevent = false;
+    public String touchDevice = null;
+    public boolean a11y = false;          // 无障碍服务是否已开启
+    public boolean projection = false;    // MediaProjection 是否已授权
+
+    public void detect() {
+        root = Shell.hasRoot();
+
+        String input = Shell.exec("input", 3000).toLowerCase(Locale.US);
+        inputKeyevent = input.contains("keyevent");
+        inputTap = input.contains("tap");
+        inputSwipe = input.contains("swipe");
+        inputText = input.contains("text");
+        inputLongpress = input.contains("longpress");
+
+        String sc = Shell.exec("screencap", 3000).toLowerCase(Locale.US);
+        screencap = sc.contains("screencap") || sc.contains("-p") || sc.contains("usage");
+
+        String se = Shell.exec("sendevent", 3000).toLowerCase(Locale.US);
+        sendevent = se.contains("sendevent") || se.contains("usage");
+        touchDevice = findTouchDevice();
+        a11y = HtAccessibility.isReady();
+        projection = CaptureManager.authorized();
+
+        L.i("能力: root=" + root + " a11y=" + a11y + " projection=" + projection
+                + " keyevent=" + inputKeyevent + " tap=" + inputTap
+                + " swipe=" + inputSwipe + " text=" + inputText
+                + " longpress=" + inputLongpress + " screencap=" + screencap
+                + " sendevent=" + sendevent + " dev=" + touchDevice);
+    }
+
+    /** 是否具备模拟按键能力（需要 root + input keyevent）。 */
+    public boolean canKey() {
+        return root && inputKeyevent;
+    }
+
+    public boolean canTap() {
+        return root && (inputTap || (sendevent && touchDevice != null));
+    }
+
+    public boolean canSwipe() {
+        return root && (inputSwipe || (sendevent && touchDevice != null));
+    }
+
+    public boolean canScreenshot() {
+        return root && screencap;
+    }
+
+    /**
+     * 从 /proc/bus/input/devices 找触摸屏事件节点。
+     * 名字含 touch / ts / ft / ads / mouse 的设备优先，取 eventX 节点。
+     */
+    private static String findTouchDevice() {
+        BufferedReader br = null;
+        try {
+            br = new BufferedReader(new FileReader("/proc/bus/input/devices"));
+            String line, name = "", fallback = "";
+            Pattern ev = Pattern.compile("event(\\d+)");
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("N:")) {
+                    name = line.substring(line.indexOf('"') + 1);
+                    int end = name.lastIndexOf('"');
+                    if (end > 0) name = name.substring(0, end);
+                } else if (line.startsWith("H:")) {
+                    Matcher m = ev.matcher(line);
+                    if (!m.find()) continue;
+                    String dev = "/dev/input/event" + m.group(1);
+                    String n = name.toLowerCase(Locale.US);
+                    if (n.contains("touch") || n.contains("ts") || n.contains("ft")
+                            || n.contains("ads") || n.contains("mt")) {
+                        return dev; // 明确是触摸屏，直接返回
+                    }
+                    if (n.contains("mouse")) fallback = dev;
+                }
+            }
+            return fallback.isEmpty() ? null : fallback;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (br != null) {
+                try {
+                    br.close();
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+}

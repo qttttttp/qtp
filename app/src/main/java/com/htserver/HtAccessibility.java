@@ -1,0 +1,145 @@
+package com.htserver;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+/**
+ * 无障碍服务：高版本（API 24+）无需 root 即可模拟点击 / 滑动 / 长按 / 全局按键 / 文字输入。
+ * 保持一个静态实例供命令分发器调用；是否已开启由 isReady() 判断。
+ */
+public class HtAccessibility extends AccessibilityService {
+    private static HtAccessibility instance;
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+        L.i("无障碍服务已连接（无 root 引擎可用）");
+    }
+
+    @Override
+    public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+        // 不需要处理事件，仅用于保持服务存活与手势能力
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public void onDestroy() {
+        instance = null;
+        L.i("无障碍服务已断开");
+        super.onDestroy();
+    }
+
+    public static boolean isReady() {
+        return instance != null;
+    }
+
+    public static HtAccessibility get() {
+        return instance;
+    }
+
+    //------------------------------------------------------------------
+    // 手势（API 24+）
+    //------------------------------------------------------------------
+    public boolean tap(float x, float y) {
+        if (Build.VERSION.SDK_INT < 24) return false;
+        Path p = new Path();
+        p.moveTo(x, y);
+        return gesture(p, 90);
+    }
+
+    public boolean longPress(float x, float y, int durationMs) {
+        if (Build.VERSION.SDK_INT < 24) return false;
+        Path p = new Path();
+        p.moveTo(x, y);
+        return gesture(p, durationMs <= 0 ? 700 : durationMs);
+    }
+
+    public boolean swipe(float x1, float y1, float x2, float y2, int durationMs) {
+        if (Build.VERSION.SDK_INT < 24) return false;
+        Path p = new Path();
+        p.moveTo(x1, y1);
+        p.lineTo(x2, y2);
+        return gesture(p, durationMs <= 0 ? 300 : durationMs);
+    }
+
+    private boolean gesture(Path path, int durationMs) {
+        if (Build.VERSION.SDK_INT < 24 || instance == null) return false;
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0, durationMs);
+        GestureDescription desc = new GestureDescription.Builder().addStroke(stroke).build();
+        return dispatchGesture(desc, null, null);
+    }
+
+    //------------------------------------------------------------------
+    // 全局动作（API 16+，部分动作需更高版本）
+    //------------------------------------------------------------------
+    public boolean globalAction(int action) {
+        if (instance == null) return false;
+        try {
+            performGlobalAction(action);
+            return true;
+        } catch (Throwable t) {
+            L.e("全局动作失败 " + action + ": " + t);
+            return false;
+        }
+    }
+
+    /** 文字输入：替换当前聚焦输入框的文本（API 21+）。 */
+    public boolean inputText(String text) {
+        return setText(text, false);
+    }
+
+    /**
+     * 数字键输入（Tasker 式）：在当前文本后「追加」一个字符。
+     * 客户端数字键逐位发送（十位+个位分两次），若用覆盖式 setText，
+     * 输 "2" 再输 "1" 最终只剩 "1"；追加式才能拼成 "21"。
+     */
+    public boolean appendText(String text) {
+        return setText(text, true);
+    }
+
+    private boolean setText(String text, boolean append) {
+        if (instance == null || Build.VERSION.SDK_INT < 21) return false;
+        try {
+            AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (node == null) {
+                // 退而求其次：从活动窗口里找有焦点的可编辑节点
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root != null) node = findEditable(root);
+            }
+            if (node == null) return false;
+            Bundle args = new Bundle();
+            String value = text;
+            if (append) {
+                CharSequence cur = node.getText();
+                value = (cur == null ? "" : cur.toString()) + text;
+            }
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+            boolean ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            node.recycle();
+            return ok;
+        } catch (Throwable t) {
+            L.e("无障碍输入文字失败: " + t);
+            return false;
+        }
+    }
+
+    private static AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isFocused() && node.isEditable()) return node;
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo r = findEditable(node.getChild(i));
+            if (r != null) return r;
+        }
+        return null;
+    }
+}

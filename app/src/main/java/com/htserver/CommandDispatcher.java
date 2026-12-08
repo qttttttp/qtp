@@ -1,0 +1,270 @@
+package com.htserver;
+
+import android.content.Context;
+import android.view.KeyEvent;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 命令分发器：把 main.lua 发来的 ~命令~参数 解析并执行。
+ * 双引擎：
+ *   - root 引擎：su + input/screencap（全功能）
+ *   - 无障碍引擎（无 root）：AccessibilityService + 公开 API（高版本）
+ * 模式由 Prefs.mode 决定：0=自动（优先 root，回退无障碍）1=强制 root 2=强制无障碍。
+ * 任何能力缺失都返回明确 ERR 文本，不假装成功。
+ */
+public final class CommandDispatcher {
+    private final Context ctx;
+    private final RootEnv env;
+    private final TouchInjector touch;
+    private final NoRootExecutor noRoot;
+    private File shotDir;
+
+    public CommandDispatcher(Context ctx, RootEnv env) {
+        this.ctx = ctx;
+        this.env = env;
+        this.touch = new TouchInjector(env);
+        this.noRoot = new NoRootExecutor(ctx);
+        this.shotDir = new File(ctx.getFilesDir(), "screenshots");
+        if (!shotDir.exists()) shotDir.mkdirs();
+    }
+
+    public File shotDir() {
+        return shotDir;
+    }
+
+    /** 是否使用 root 引擎（按模式 + 当前能力）。 */
+    private boolean useRoot() {
+        int mode = Prefs.mode(ctx);
+        if (mode == 1) return env.root;           // 强制 root
+        if (mode == 2) return false;              // 强制无障碍
+        return env.root;                          // 自动：有 root 用 root
+    }
+
+    /** 是否可以使用无障碍引擎。 */
+    private boolean useA11y() {
+        if (!env.a11y) return false;
+        int mode = Prefs.mode(ctx);
+        return mode != 1;                         // 强制 root 时不用无障碍
+    }
+
+    public String dispatch(String raw) {
+        if (raw == null || raw.length() == 0) return "OK";
+        int i = raw.indexOf('~', 1);
+        if (i < 0) return "ERR: 命令格式错误（缺少第二个 ~）";
+        String name = raw.substring(1, i);
+        String arg = raw.substring(i + 1);
+
+        try {
+            if ("按键".equals(name)) return doKey(arg);
+            if ("点击".equals(name)) return doClick(arg);
+            if ("滑动".equals(name)) return doSwipe(arg);
+            if ("右击".equals(name)) return doRightClick();
+            if ("输入".equals(name)) return doInput(arg);
+            if ("截屏".equals(name)) return doScreenshot(arg);
+            if ("获取应用".equals(name)) return doListApps();
+            if ("应用开".equals(name)) return doOpenApp(arg);
+            if ("应用关".equals(name)) return doCloseApp(arg);
+            if ("切换输入法".equals(name)) return doSwitchIme(arg);
+            return "ERR: 未知命令 " + name;
+        } catch (Throwable t) {
+            L.e("命令 " + name + " 异常: " + t);
+            return "ERR: 命令异常 " + t;
+        }
+    }
+
+    //------------------------------------------------------------------
+    // 按键
+    //------------------------------------------------------------------
+    private String doKey(String arg) {
+        int kc = KeyMap.resolve(arg);
+        if (kc == KeyMap.SHUTDOWN) {
+            if (useRoot()) return ok(Shell.exec("reboot -p", 6000));
+            return noRoot.key(kc, false);         // 无 root：电源菜单
+        }
+        if (kc < 0) return "ERR: 未知按键 " + arg;
+
+        if (useRoot() && env.canKey()) {
+            String cmd = "input keyevent " + kc;
+            if (KeyMap.isLong(arg)) {
+                if (env.inputLongpress) cmd = "input keyevent --longpress " + kc;
+                else L.w("设备 input 不支持 --longpress，长按已退化为普通按键");
+            }
+            return ok(Shell.exec(cmd, 4000));
+        }
+        if (useRoot() && !env.canKey()) {
+            return "ERR: 已选 root 模式但 input keyevent 不可用，请切换引擎模式为「自动/无障碍」";
+        }
+        // 数字键走「输入」通道（内置输入法 / 无障碍追加 / 广播），不依赖无障碍服务是否已开启，
+        // 因此即使没开无障碍，只要不是强制 root，也让它进入 noRoot.key 尝试发送。
+        if (kc >= KeyEvent.KEYCODE_0 && kc <= KeyEvent.KEYCODE_9) {
+            return noRoot.key(kc, KeyMap.isLong(arg));
+        }
+        if (useA11y()) return noRoot.key(kc, KeyMap.isLong(arg));
+        return "ERR: 无可用按键引擎（root 与无障碍均不可用），请在设置里开启无障碍或 root";
+    }
+
+    //------------------------------------------------------------------
+    // 点击 / 滑动 / 长按
+    //------------------------------------------------------------------
+    private String doClick(String arg) {
+        String[] p = arg.trim().split("\\s+");
+        if (p.length < 2) return "ERR: 点击参数应为 x y";
+        try {
+            int x = Integer.parseInt(p[0]);
+            int y = Integer.parseInt(p[1]);
+            if (useRoot() && env.canTap()) return touch.tap(x, y);
+            if (useA11y()) return noRoot.tap(x, y);
+            return "ERR: 无可用点击引擎（root 不可用且无障碍未开启）";
+        } catch (NumberFormatException e) {
+            return "ERR: 点击坐标不是数字";
+        }
+    }
+
+    private String doSwipe(String arg) {
+        String[] p = arg.trim().split("\\s+");
+        if (p.length < 4) return "ERR: 滑动参数应为 x1 y1 x2 y2 [ms]";
+        try {
+            int ms = p.length >= 5 ? Integer.parseInt(p[4]) : 200;
+            int x1 = Integer.parseInt(p[0]), y1 = Integer.parseInt(p[1]);
+            int x2 = Integer.parseInt(p[2]), y2 = Integer.parseInt(p[3]);
+            if (useRoot() && env.canSwipe()) return touch.swipe(x1, y1, x2, y2, ms);
+            if (useA11y()) return noRoot.swipe(x1, y1, x2, y2, ms);
+            return "ERR: 无可用滑动引擎";
+        } catch (NumberFormatException e) {
+            return "ERR: 滑动坐标不是数字";
+        }
+    }
+
+    private String doRightClick() {
+        if (useRoot() && env.canTap()) return touch.longPress(-1, -1);
+        if (useA11y()) return noRoot.longPress(-1, -1);
+        return "ERR: 无可用长按引擎";
+    }
+
+    //------------------------------------------------------------------
+    // 文字输入
+    //------------------------------------------------------------------
+    private String doInput(String text) {
+        if (useRoot()) {
+            boolean ascii = true;
+            for (int i = 0; i < text.length(); i++) {
+                if (text.charAt(i) > 127) { ascii = false; break; }
+            }
+            if (ascii) {
+                if (env.inputText) {
+                    String escaped = text.replace(" ", "%s").replace("'", "'\\''");
+                    return ok(Shell.exec("input text '" + escaped + "'", 5000));
+                }
+                return "ERR: root 模式但 input text 不可用";
+            }
+            String packages = Shell.exec("pm list packages", 4000);
+            if (packages.toLowerCase().contains("adbkeyboard")) {
+                String msg = text.replace("'", "'\\''");
+                return ok(Shell.exec("am broadcast -a ADB_INPUT_TEXT --es msg '" + msg + "'", 5000));
+            }
+            return "ERR: root 模式中文输入需安装 ADBKeyboard，或切换引擎为无障碍";
+        }
+        if (useA11y()) return noRoot.inputText(text);
+        return "ERR: 无可用文字输入引擎";
+    }
+
+    //------------------------------------------------------------------
+    // 截图：root 用 screencap；无 root 用 MediaProjection
+    //------------------------------------------------------------------
+    private String doScreenshot(String stampRaw) {
+        String stamp = stampRaw == null ? "" : stampRaw.replaceAll("[^0-9A-Za-z_-]", "");
+        if (stamp.length() == 0) stamp = String.valueOf(System.currentTimeMillis());
+        File out = new File(shotDir, stamp + ".png");
+
+        if (useRoot() && env.canScreenshot()) {
+            String cmd = "screencap -p '" + out.getAbsolutePath() + "'";
+            String r = Shell.exec(cmd, 8000);
+            if (out.exists() && out.length() > 64) {
+                L.i("截图完成(root): " + out.getName());
+                return "OK " + stamp;
+            }
+            return "ERR: screencap 截图失败 " + (r == null ? "" : r.trim());
+        }
+        // 无 root：MediaProjection
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            if (!CaptureManager.authorized()) {
+                return "ERR: 未授权截屏，请在本机 App 里点「截屏授权」并允许";
+            }
+            CaptureManager.restore(ctx);
+            boolean ok = CaptureManager.capture(ctx, out);
+            return ok ? ("OK " + stamp) : "ERR: MediaProjection 截图失败";
+        }
+        return "ERR: 系统版本过低且无 root，无法截图";
+    }
+
+    //------------------------------------------------------------------
+    // 应用列表 / 打开 / 关闭
+    //------------------------------------------------------------------
+    private String doListApps() {
+        if (!useRoot()) return noRoot.listApps();
+        String out = Shell.exec("pm list packages -3", 5000);
+        List<String> apps = new ArrayList<String>();
+        for (String line : out.split("\n")) {
+            String s = line.trim();
+            if (s.startsWith("package:")) s = s.substring(8);
+            if (s.contains(".") && !s.contains(" ")) apps.add(s);
+        }
+        if (apps.isEmpty()) return noRoot.listApps(); // root 取不到则回退
+        StringBuilder sb = new StringBuilder();
+        for (String a : apps) sb.append(a).append('\n');
+        return sb.toString();
+    }
+
+    private String doOpenApp(String spec) {
+        if (!useRoot()) return noRoot.openApp(spec);
+        String s = spec.trim();
+        if (s.length() == 0) return "ERR: 包名不能为空";
+        String pkg = s;
+        String activity = "";
+        int slash = s.indexOf('/');
+        if (slash > 0) { pkg = s.substring(0, slash); activity = s.substring(slash + 1); }
+        String cmd = (activity.length() > 0)
+                ? ("am start -n '" + s + "'")
+                : ("monkey -p '" + pkg + "' -c android.intent.category.LAUNCHER 1");
+        return ok(Shell.exec(cmd, 6000));
+    }
+
+    private String doCloseApp(String spec) {
+        if (!useRoot()) return noRoot.closeApp(spec);
+        String pkg = spec.trim();
+        if (pkg.length() == 0) return "ERR: 包名不能为空";
+        return ok(Shell.exec("am force-stop '" + pkg + "'", 6000));
+    }
+
+    //------------------------------------------------------------------
+    // 输入法
+    //------------------------------------------------------------------
+    private String doSwitchIme(String arg) {
+        if (!useRoot()) return noRoot.switchIme(arg);
+        String out = Shell.exec("ime list -s", 5000);
+        List<String> imes = new ArrayList<String>();
+        for (String line : out.split("\n")) {
+            String s = line.trim();
+            if (s.contains("/")) imes.add(s);
+        }
+        if (imes.isEmpty()) return "ERR: 未找到输入法列表";
+        int idx;
+        try { idx = Integer.parseInt(arg.trim()); }
+        catch (NumberFormatException e) { return "ERR: 输入法序号不是数字，共 " + imes.size() + " 个"; }
+        if (idx < 1 || idx > imes.size()) return "ERR: 序号超出范围（1-" + imes.size() + "）";
+        return ok(Shell.exec("ime set '" + imes.get(idx - 1) + "'", 5000));
+    }
+
+    private static String ok(String out) {
+        String t = out == null ? "" : out.trim();
+        String low = t.toLowerCase(java.util.Locale.US);
+        if (low.contains("permission denied") || low.contains("not permitted")
+                || low.contains(" error") || low.startsWith("error")) {
+            return "ERR: " + t;
+        }
+        return t.length() == 0 ? "OK" : ("OK " + t);
+    }
+}

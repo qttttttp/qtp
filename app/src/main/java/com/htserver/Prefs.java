@@ -1,0 +1,34 @@
+package com.htserver;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** 配置持久化：端口 / 引擎模式 / 音量流。 */
+public final class Prefs {
+    private static final String NAME = "htserver";
+    private static final String CMD_PORT = "cmd_port";
+    private static final String IMG_PORT = "img_port";
+    private static final String MODE = "engine_mode";       // 0=自动 1=root 2=无障碍
+    private static final String STREAM = "audio_stream";    // AudioManager.STREAM_*
+
+    private Prefs() {}
+
+    private static SharedPreferences p(Context c) {
+        return c.getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+
+    public static int cmdPort(Context c) { return p(c).getInt(CMD_PORT, 8765); }
+    public static int imgPort(Context c) { return p(c).getInt(IMG_PORT, 8888); }
+
+    /** 0=自动（优先 root，无 root 用无障碍）1=强制 root 2=强制无障碍 */
+    public static int mode(Context c) { return p(c).getInt(MODE, 0); }
+    public static void setMode(Context c, int m) { p(c).edit().putInt(MODE, m).commit(); }
+
+    /** 音量流：默认媒体音量 3 (STREAM_MUSIC) */
+    public static int stream(Context c) { return p(c).getInt(STREAM, 3); }
+    public static void setStream(Context c, int s) { p(c).edit().putInt(STREAM, s).commit(); }
+
+    public static void setPorts(Context c, int cmd, int img) {
+        p(c).edit().putInt(CMD_PORT, cmd).putInt(IMG_PORT, img).commit();
+    }
+}

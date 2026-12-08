@@ -1,0 +1,130 @@
+package com.htserver;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.os.IBinder;
+
+/** 常驻前台服务：启动 8765 命令服务 + 8888 图片服务。 */
+public class HtService extends Service {
+    public static HtService instance;
+    public RootEnv env;
+    public CommandDispatcher dispatcher;
+
+    private CmdServer cmdServer;
+    private ImageServer imgServer;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
+        // 必须最先调用：Android 8+ 要求前台服务 5 秒内调用 startForeground
+        startForeground(1, buildNotification());
+
+        L.i("服务启动，开始检测设备能力…");
+        // 恢复上次的截屏授权（MediaProjection）
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 21) CaptureManager.restore(this);
+        } catch (Throwable t) {
+            L.w("恢复截屏授权失败: " + t);
+        }
+        env = new RootEnv();
+        env.detect();
+        dispatcher = new CommandDispatcher(this, env);
+        startServers();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (cmdServer == null && imgServer == null) startServers();
+        return START_STICKY; // 被系统杀掉后尝试重启
+    }
+
+    private void startServers() {
+        stopServers();
+        if (dispatcher == null) {
+            env = new RootEnv();
+            env.detect();
+            dispatcher = new CommandDispatcher(this, env);
+        }
+        int cmdPort = Prefs.cmdPort(this);
+        int imgPort = Prefs.imgPort(this);
+        try {
+            cmdServer = new CmdServer(cmdPort, dispatcher);
+            cmdServer.start();
+        } catch (Exception e) {
+            L.e("命令端口 " + cmdPort + " 启动失败: " + e);
+            cmdServer = null;
+        }
+        try {
+            imgServer = new ImageServer(imgPort, dispatcher.shotDir());
+            imgServer.start();
+        } catch (Exception e) {
+            L.e("图片端口 " + imgPort + " 启动失败: " + e);
+            imgServer = null;
+        }
+    }
+
+    private void stopServers() {
+        if (cmdServer != null) {
+            cmdServer.stop();
+            cmdServer = null;
+        }
+        if (imgServer != null) {
+            imgServer.stop();
+            imgServer = null;
+        }
+    }
+
+    /** 端口配置变化后由界面调用，重建两个 HTTP 服务。 */
+    public void restartServers() {
+        startServers();
+    }
+
+    @Override
+    public void onDestroy() {
+        stopServers();
+        instance = null;
+        L.i("服务已停止");
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private Notification buildNotification() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel("htserver", "ht服务端",
+                    NotificationManager.IMPORTANCE_LOW);
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.createNotificationChannel(ch);
+            return new Notification.Builder(this, "htserver")
+                    .setSmallIcon(android.R.drawable.stat_notify_more)
+                    .setContentTitle("ht服务端运行中")
+                    .setContentText("接收手机遥控命令")
+                    .build();
+        }
+        return new Notification.Builder(this)
+                .setSmallIcon(android.R.drawable.stat_notify_more)
+                .setContentTitle("ht服务端运行中")
+                .setContentText("接收手机遥控命令")
+                .build();
+    }
+
+    /** 供界面启动服务（兼容各版本）。 */
+    public static void start(Context c) {
+        Intent i = new Intent(c, HtService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Exception e) {
+            L.e("启动服务失败: " + e);
+        }
+    }
+}

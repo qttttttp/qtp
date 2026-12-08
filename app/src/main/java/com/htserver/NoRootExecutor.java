@@ -1,0 +1,237 @@
+package com.htserver;
+
+import android.app.ActivityManager;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.view.KeyEvent;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 无 root 执行引擎（面向安卓高版本）。
+ * 利用系统公开 API + 无障碍服务，覆盖绝大多数遥控命令：
+ *   - 点击 / 滑动 / 长按 / 文字输入：无障碍 dispatchGesture + ACTION_SET_TEXT
+ *   - 媒体键：AudioManager.dispatchMediaKeyEvent
+ *   - 音量 / 静音：AudioManager
+ *   - HOME / 返回 / 最近任务 / 通知 / 电源菜单 / 锁屏：performGlobalAction
+ *   - 应用列表 / 打开：PackageManager + startActivity
+ *   - 截图：MediaProjection（见 CaptureManager）
+ * 系统级硬按键（电源键/数字键/Dpad 等真正的 keyevent 注入）在 Android 上
+ * 受 INJECT_EVENTS 签名权限保护，无 root 无法直接注入，会给出明确提示与替代方案。
+ */
+public final class NoRootExecutor {
+    private final Context ctx;
+    private final AudioManager am;
+
+    public NoRootExecutor(Context ctx) {
+        this.ctx = ctx;
+        this.am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+    }
+
+    //==================================================================
+    // 按键：尽力用公开 API 映射，做不到则明确提示
+    //==================================================================
+    public String key(int kc, boolean longPress) {
+        // 数字键 0~9：Tasker / ADBKeyboard 式——把数字作为文本「输入」进去，
+        // 而不是注入硬件 keyevent。客户端逐位发（十位+个位），用追加保证多位台号正确。
+        // 发送不等同于上屏：即使当前无输入框焦点，命令仍视为已发出（广播成功即 OK），
+        // 不再因"找不到输入框"报 ERR——这正是「没输入框也能发送」的语义。
+        if (kc >= KeyEvent.KEYCODE_0 && kc <= KeyEvent.KEYCODE_9) {
+            String digit = String.valueOf((char) ('0' + (kc - KeyEvent.KEYCODE_0)));
+            // 通道一：内置输入法（需在系统设置里把本 App 输入法设为当前输入法）
+            if (HtIme.isCurrent(ctx)) {
+                HtIme.inputText(ctx, digit);
+                return "OK(输入 " + digit + ")";
+            }
+            // 通道二：无障碍追加（有焦点输入框时更稳）
+            HtAccessibility a = HtAccessibility.get();
+            if (a != null && a.appendText(digit)) {
+                return "OK(输入 " + digit + ")";
+            }
+            // 通道三：仍广播出去（切到本输入法或窗口获得焦点后可上屏），明确返回已发送。
+            HtIme.inputText(ctx, digit);
+            return "OK(已发送数字 " + digit + "，若未上屏请把「ht遥控输入法」设为当前输入法)";
+        }
+        // 媒体键
+        int media = mediaKeycode(kc);
+        if (media > 0) {
+            return dispatchMedia(media);
+        }
+        // 音量 / 静音
+        if (kc == 24) return volume(AudioManager.ADJUST_RAISE, "音量+");
+        if (kc == 25) return volume(AudioManager.ADJUST_LOWER, "音量-");
+        if (kc == 164) return mute();
+
+        // 全局动作
+        String s = KeyMap.nameOf(kc);
+        if (s != null) {
+            if (s.equals("桌面") || s.equals("home")) {
+                return global(2, "桌面"); // GLOBAL_ACTION_HOME
+            }
+            if (s.equals("关机")) {
+                return powerMenu();
+            }
+            if (s.equals("全屏")) {
+                return "ERR: 全屏键需要系统级按键注入，无 root 不支持；可用「取点」点击全屏按钮代替";
+            }
+        }
+        if (kc == 4) return global(1, "返回");       // BACK
+        if (kc == 187 || kc == 82) return global(3, "菜单/最近任务"); // RECENTS
+
+        // Dpad 方向键、数字键等真正硬件按键注入受限
+        return "ERR: 按键码 " + kc + " 属于系统级按键，无 root 无法注入；"
+                + "请用「取点」视图点击屏幕对应位置代替";
+    }
+
+    private int mediaKeycode(int kc) {
+        switch (kc) {
+            case 85: return KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+            case 89: return KeyEvent.KEYCODE_MEDIA_REWIND;
+            case 90: return KeyEvent.KEYCODE_MEDIA_FAST_FORWARD;
+            case 88: return KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+            case 87: return KeyEvent.KEYCODE_MEDIA_NEXT;
+            default: return -1;
+        }
+    }
+
+    private String dispatchMedia(int keycode) {
+        try {
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keycode));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keycode));
+            return "OK(媒体键" + keycode + ")";
+        } catch (Throwable t) {
+            return "ERR: 媒体键发送失败 " + t;
+        }
+    }
+
+    private String volume(int dir, String label) {
+        try {
+            am.adjustVolume(dir, 0);
+            return "OK(" + label + ")";
+        } catch (Throwable t) {
+            return "ERR: 音量调整失败 " + t;
+        }
+    }
+
+    private String mute() {
+        try {
+            int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            am.setStreamVolume(AudioManager.STREAM_MUSIC,
+                    cur == 0 ? am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 2 : 0, 0);
+            return "OK(静音切换)";
+        } catch (Throwable t) {
+            return "ERR: 静音失败 " + t;
+        }
+    }
+
+    private String global(int action, String label) {
+        HtAccessibility a = HtAccessibility.get();
+        if (a == null) return "ERR: 无障碍服务未开启，无法执行「" + label + "」";
+        return a.globalAction(action) ? ("OK(" + label + ")") : "ERR: 「" + label + "」执行失败";
+    }
+
+    private String powerMenu() {
+        HtAccessibility a = HtAccessibility.get();
+        if (a == null) return "ERR: 关机需要 root 或开启无障碍服务";
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            return a.globalAction(6) ? "OK(电源菜单)" : "ERR: 电源菜单执行失败"; // POWER_DIALOG
+        }
+        return "ERR: 安卓 9 以下无 root 无法关机；可长按实体电源键";
+    }
+
+    //==================================================================
+    // 点击 / 滑动 / 长按 / 文字
+    //==================================================================
+    public String tap(int x, int y) {
+        HtAccessibility a = HtAccessibility.get();
+        if (a == null) return "ERR: 无障碍服务未开启，无法点击";
+        return a.tap(x, y) ? "OK(点击)" : "ERR: 点击手势失败";
+    }
+
+    public String swipe(int x1, int y1, int x2, int y2, int ms) {
+        HtAccessibility a = HtAccessibility.get();
+        if (a == null) return "ERR: 无障碍服务未开启，无法滑动";
+        return a.swipe(x1, y1, x2, y2, ms) ? "OK(滑动)" : "ERR: 滑动手势失败";
+    }
+
+    public String longPress(int x, int y) {
+        HtAccessibility a = HtAccessibility.get();
+        if (a == null) return "ERR: 无障碍服务未开启，无法长按";
+        return a.longPress(x, y, 800) ? "OK(长按)" : "ERR: 长按需在 API24+ 使用";
+    }
+
+    public String inputText(String text) {
+        HtAccessibility a = HtAccessibility.get();
+        if (a == null) return "ERR: 无障碍服务未开启，无法输入文字";
+        return a.inputText(text) ? "OK(文字输入)" : "ERR: 未找到可输入焦点，请先点输入框";
+    }
+
+    //==================================================================
+    // 应用：列表 / 打开 / 关闭
+    //==================================================================
+    public String listApps() {
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            List<PackageInfo> pkgs = pm.getInstalledPackages(0);
+            List<String> lines = new ArrayList<String>();
+            for (PackageInfo pi : pkgs) {
+                ApplicationInfo ai = pi.applicationInfo;
+                // 只列用户应用（第三方），过滤系统应用
+                if (ai != null && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                String label = "";
+                try {
+                    label = pm.getApplicationLabel(ai).toString();
+                } catch (Throwable ignored) {
+                }
+                lines.add((label.isEmpty() ? pi.packageName : label) + " " + pi.packageName);
+            }
+            if (lines.isEmpty()) return "ERR: 未获取应用列表";
+            StringBuilder sb = new StringBuilder();
+            for (String l : lines) sb.append(l).append('\n');
+            return sb.toString();
+        } catch (Throwable t) {
+            return "ERR: 获取应用列表失败 " + t;
+        }
+    }
+
+    public String openApp(String spec) {
+        try {
+            String pkg = spec.trim();
+            Intent it = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (it == null) return "ERR: 找不到应用 " + pkg;
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(it);
+            return "OK(打开 " + pkg + ")";
+        } catch (Throwable t) {
+            return "ERR: 打开应用失败 " + t;
+        }
+    }
+
+    public String closeApp(String pkg) {
+        try {
+            ActivityManager am2 = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            am2.killBackgroundProcesses(pkg.trim());
+            return "OK(已结束后台进程 " + pkg + "，无 root 无法强制停止前台应用)";
+        } catch (Throwable t) {
+            return "ERR: 关闭应用失败 " + t;
+        }
+    }
+
+    /** 输入法：无 root 无法静默切换，弹出系统选择器让用户点选。 */
+    public String switchIme(String arg) {
+        try {
+            Intent it = new Intent("android.settings.INPUT_METHOD_SETTINGS");
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(it);
+            return "OK(已打开输入法设置，请手动选择)";
+        } catch (Throwable t) {
+            return "ERR: 打开输入法设置失败 " + t;
+        }
+    }
+}

@@ -1,1 +1,164 @@
-# qtp
+# ht 服务端（安卓 4.0 兼容 + 高版本免 root）
+
+配套手机端 `ht遥控/main.lua` 的电视端服务。纯 Java Android 项目，零第三方依赖，
+`minSdkVersion 14`（安卓 4.0）可直接跑在旧电视/盒子上；在安卓 5.0+/7.0+ 上可**免 root**
+实现几乎所有遥控功能。
+
+---
+
+## 1. 双引擎与可行性
+
+服务端内置两套执行引擎，按「引擎模式」自动或手动选择：
+
+| 引擎 | 适用 | 能力 |
+|---|---|---|
+| **root 引擎** | 已 root 的设备（含安卓 4.0） | 全功能：任意 keyevent、点击、滑动、截图、文字、应用、输入法 |
+| **无障碍引擎（免 root）** | 安卓 7.0+（API 24+），无需 root | 点击/滑动/长按、媒体键、音量、HOME/返回/最近任务/电源菜单、文字输入、应用列表/打开、截图（MediaProjection） |
+
+| 设备条件 | 可行性 |
+|---|---|
+| 已 root | ✅ 全部 10 类命令 |
+| 无 root + 安卓 7.0+，已开启无障碍与截屏授权 | ✅ 绝大多数命令（媒体键/音量/导航/点击/滑动/截图/应用/文字） |
+| 无 root，未开启无障碍 | ⚠️ 仅应用列表/打开等非输入类；其余返回明确 `ERR` 提示如何开启 |
+
+**关于「所有功能」的诚实说明**：Android 把「注入任意硬件按键码」（电源键、Dpad 方向键、
+tab、菜单键等真正的 `keyevent`）用系统签名权限 `INJECT_EVENTS` 保护，
+**无 root 无法直接注入**。免 root 模式下这类键的处理：
+
+- 媒体键（播放暂停/快进/快退/上下曲）→ `AudioManager.dispatchMediaKeyEvent` ✅ 完全可用
+- 音量 ±、静音 → `AudioManager` ✅ 完全可用
+- 桌面/返回/最近任务/电源菜单/锁屏 → 无障碍全局动作 ✅ 可用
+- 关机 → API 28+ 弹电源菜单（用户确认）；低版本需实体电源键
+- **数字键 0~9** → ✅ 走「输入」通道，见下方专门说明
+- 方向键等硬件键 → 无 root 无法注入，建议用手机端「取点」视图点击屏幕对应位置代替
+
+### 数字键为什么免 root 也能用（Tasker / ADBKeyboard 式）
+
+数字键（客户端发来的 KEYCODE_0~9，即 `~按键~7`~`~按键~16`）不注入硬件 keyevent，
+而是**把数字当文本输入进去**——这正是 Tasker / ADBKeyboard 的做法。服务端内置了一个
+输入法 `HtIme`，用 `InputConnection.commitText` 上屏，三级通道依次尝试：
+
+1. **内置输入法**（推荐）：把「ht遥控输入法」设为当前输入法 → 数字经广播交给它上屏；
+   **即使当前没有输入框焦点，命令仍返回发送成功**（广播已发出），不会报 ERR。
+2. **无障碍追加**：已开无障碍且窗口有焦点输入框时，用 `ACTION_SET_TEXT` 追加（多位台号不互相覆盖）。
+3. **广播兜底**：以上都不满足仍广播文本并回 `OK(已发送数字…)`，提示用户设置输入法。
+
+客户端十位拼接是逐位发送的（先十位后个位），服务端用**追加**方式保证拼出正确的多位台号。
+
+**设置方法**：主界面点「输入法设置（数字键用）」→ 系统输入法列表里启用「ht遥控输入法」
+并设为当前输入法。之后数字键即走输入法通道发送。
+
+
+App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令，主界面实时显示；点「重新检测」刷新。
+
+---
+
+## 2. 主界面可调整的设置（已加入 UI）
+
+| 设置项 | 说明 |
+|---|---|
+| **引擎模式**（点击循环切换） | 自动（优先 root，回退无障碍）/ 仅 root / 仅无障碍 |
+| **无障碍设置** 按钮 | 跳转到系统无障碍设置，找到本 App 开启（免 root 必需） |
+| **截屏授权** 按钮 | 弹系统MediaProjection授权，允许后免 root 可截图 |
+| **命令端口 / 图片端口** | 默认 8765 / 8888，保存后自动重启服务 |
+| 重新检测 / 重启服务 / 停止服务 | 运维操作 |
+| 运行状态与运行日志 | 实时显示各能力是否可用、每次命令的执行结果 |
+
+---
+
+## 3. 与 main.lua 的协议对照
+
+| 客户端（`main.lua`） | 服务端实现 |
+|---|---|
+| TCP 扫描探测 8765 端口 | 8765 监听，GET 也返回 200 |
+| `POST http://<ip>:8765/` body `k=<urlencode(命令)>` | `CmdServer` 解析 `k`，UTF-8，返回 200 + 文本 |
+| `GET http://<ip>:8888/file/Download/<stamp>.png` | `ImageServer` 从 `screenshots/` 返回 PNG |
+
+命令对照（`~命令~参数`），每个命令先按引擎模式选 root/无障碍实现：
+
+| 命令 | root 引擎 | 无障碍引擎（免 root） |
+|---|---|---|
+| `~按键~<码/名>` | `input keyevent`，长按 `--longpress` | 媒体键/音量/HOME/返回/最近/电源菜单用公开 API；数字键走输入法输入（见上）；方向键提示用取点代替 |
+| `~点击~x y` | `input tap` / `sendevent` | 无障碍 `dispatchGesture` 点击 |
+| `~滑动~x1 y1 x2 y2 200` | `input swipe` / `sendevent` | `dispatchGesture` 滑动 |
+| `~右击~` | 上次坐标长按 | `dispatchGesture` 长按 |
+| `~输入~文本` | `input text` / ADBKeyboard（中文） | 无障碍 `ACTION_SET_TEXT` 写入焦点输入框（支持中文） |
+| `~截屏~<stamp>` | `screencap -p` | MediaProjection 截屏（需一次授权） |
+| `~获取应用~` | `pm list packages -3` | `PackageManager.getInstalledPackages` |
+| `~应用开~<包名>` | `monkey` / `am start` | `getLaunchIntentForPackage` + `startActivity` |
+| `~应用关~<包名>` | `am force-stop` | `killBackgroundProcesses`（无 root 无法强停前台应用） |
+| `~切换输入法~<序号>` | `ime list -s` + `ime set` | 打开输入法设置让用户选（无 root 无法静默切换） |
+
+普通命令响应体客户端只做一行显示；应用列表必须保留换行。
+
+---
+
+## 4. 构建与安装
+
+### 方式 A：GitHub Actions 云端打包（推荐，无需本地环境）
+
+工程已内置 `.github/workflows/build.yml`，把 `ht-server-android` 目录作为仓库推送即可自动构建：
+
+1. 在 GitHub 新建仓库，把本工程全部文件（**含隐藏的 `.github` 目录与 `gradle/wrapper/gradle-wrapper.jar`**）推到 `main` 或 `master` 分支。
+2. 推送后自动触发，也可在仓库 **Actions** 页手动点「Run workflow」。
+3. 构建成功后，在该次运行的 **Artifacts** 里下载 `ht-server-apk`：
+   - `app-debug.apk` — 已签名，**可直接安装**（推荐先用它）。
+   - `app-release-unsigned.apk` — 未签名，需自行签名后才能安装。
+4. Workflow 使用 JDK 17 + Android SDK 34 构建 AGP 8.1.4 / Gradle 8.2；首次约 3–5 分钟，依赖会被缓存加速。
+
+> 若把本工程作为**子目录**放进已有仓库，需要同步修改 `build.yml` 里的 `cache-dependency-path` 与执行路径（在对应步骤加 `working-directory:` 指向子目录）；作为独立仓库根目录则无需改动，开箱即用。
+
+### 方式 B：本地 Android Studio 构建
+
+1. Android Studio 打开工程（AGP 8.1.4 + Gradle 8.2，工程已自带 Gradle Wrapper，首次联网下载依赖即可）。
+2. **Build → Build APK(s)**，产物 `app/build/outputs/apk/debug/app-debug.apk` 安装到电视/盒子。
+3. 打开 App：
+   - 选引擎模式：有 root 选「自动」即可；无 root 选「自动」或「仅无障碍」。
+   - 无 root 必做两步：点「无障碍设置」找到本 App 开启；点「截屏授权」并允许。
+   - 端口默认 8765/8888，改后点「保存端口并重启」（需与手机端「编辑→端口配置」一致）。
+4. 允许自启动与后台运行（保证服务常驻）；服务为前台服务，通知栏常驻。
+5. 手机端 `main.lua` 扫描或直接填电视 IP 即可连接。
+
+> 工程已用 `javac` + Android SDK `android.jar` 全量编译通过（29 个 class）；
+> HTTP 层通过 POST 表单 + UTF-8 端到端验证。真机 APK 构建与命令实际效果需在目标设备验证。
+
+---
+
+## 5. 已知限制与可调整点
+
+- **图片路径**：客户端默认 `/file/Download/<stamp>.png`，`ImageServer.PREFIX` 固定该前缀；
+  手机端改了下载路径就同步改 `ImageServer.java` 的 `PREFIX`。
+- **全屏键**：`KeyMap.resolve()` 中映射到 `KEYCODE_TV`，不同厂商可改这一行。
+- **中文输入（root 模式）**：需安装并启用 ADBKeyboard；无障碍模式用 `ACTION_SET_TEXT` 直接写入，无需它。
+- **4.0 的 sendevent**：降级注入用绝对坐标 BTN_TOUCH（code 272），适配电阻屏/鼠标型设备；
+  多点屏可能要按实际 event 码微调 `TouchInjector`。
+- **无 root 的硬按键**：电源/方向等真正 keyevent 受系统权限限制，见第 1 节说明；
+  数字键已改走内置输入法输入通道（见第 1 节），需设为当前输入法。
+- **无认证**：协议与 main.lua 一致无鉴权，仅局域网使用，勿映射公网。
+
+---
+
+## 6. 工程结构
+
+```
+ht-server-android/
+├── app/src/main/java/com/htserver/
+│   ├── MainActivity.java         # UI：状态/引擎模式/端口/授权/日志
+│   ├── HtService.java            # 前台常驻服务，启动两个 HTTP 端口
+│   ├── BootReceiver.java         # 开机自启
+│   ├── CmdServer.java            # 8765：POST k=<命令>
+│   ├── ImageServer.java          # 8888：GET 截图
+│   ├── TinyHttpServer.java       # 零依赖 HTTP 服务
+│   ├── CommandDispatcher.java    # 命令解析 + 双引擎路由
+│   ├── Shell.java / RootEnv.java # root 执行 / 能力检测
+│   ├── TouchInjector.java        # root 触摸注入（input/sendevent）
+│   ├── HtAccessibility.java      # 无障碍服务（免 root 手势/全局动作/文字追加）
+│   ├── HtIme.java                # 内置输入法（数字键经 commitText 上屏，Tasker 式）
+│   ├── NoRootExecutor.java       # 免 root 命令实现（媒体键/音量/数字/应用等）
+│   ├── CaptureManager.java       # MediaProjection 免 root 截屏
+│   ├── KeyMap.java / Prefs.java / L.java
+├── app/src/main/AndroidManifest.xml
+├── app/src/main/res/xml/accessibility_config.xml
+├── app/src/main/res/xml/input_method.xml    # 输入法声明
+└── app/build.gradle              # minSdk 14，无第三方依赖
+```
