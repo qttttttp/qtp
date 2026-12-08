@@ -13,7 +13,6 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 
@@ -23,37 +22,31 @@ import java.nio.ByteBuffer;
 
 /**
  * MediaProjection 截屏（API 21+，无需 root）。
- * 需先由 Activity 调用 requestPermission() 获得一次用户授权。
  *
- * 关于「正在共享屏幕」通知：这是 Android 的系统级安全提示，只要投影会话存活就会显示，
- * 应用层无法把它彻底隐藏。但和 Tasker 一样，可以「截完立即 stop 投影」，让通知只闪现
- * 1~2 秒就消失——这是最贴近 Tasker 效果的做法。root 设备走 screencap 引擎，完全无此通知。
+ * 两种投影模式（Prefs.projectionMode）：
+ *  0 = 会话保活（默认，稳定）：拿到授权后保持投影会话存活，反复复用同一个投影截图。
+ *      适合 MIUI 等「token 一次性」机型——一旦 stop() 就再也用旧 token 重建不了，会像日志里
+ *      那样「截一次成功、之后全失败」。代价：共享屏幕通知常驻（系统级，无法隐藏）。
+ *  1 = 截完即停：每次截完 stop 投影，通知只闪一下；但 token 一次性机型每次截图前需重新授权。
+ *      root 或已 appops allow 时授权框会自动通过，用户无感。
  *
- * 授权弹窗方面：Tasker 用 `appops set <pkg> PROJECT_MEDIA allow` 免每次弹窗。
- * 有 root 时本类也用同样命令自动授予（见 grantProjectMediaByRoot）；
- * 无 root 时需在电脑上执行一次：adb shell appops set com.htserver PROJECT_MEDIA allow
+ * 免授权弹窗：Tasker 用 `appops set <pkg> PROJECT_MEDIA allow`。有 root 时本类自动执行；
+ * 无 root 时用户可在电脑执行一次：adb shell appops set com.htserver PROJECT_MEDIA allow。
+ * root 设备走 screencap 引擎，完全不经过此类、无此通知。
  */
 @TargetApi(21)
 public final class CaptureManager {
-    // 空闲 5 秒后释放投影：连续截图复用同一会话，停手后通知自动消失。
-    // 不设为 0 是因为 Android 14+ 的授权 token 一次性，stop 后同一 token 无法重建。
-    private static final long IDLE_RELEASE_MS = 5000;
-
     private static MediaProjection projection;
     private static int resultCode = 0;
     private static Intent resultData = null;
     private static HandlerThread thread;
-    private static Handler releaseHandler;
-    private static final Runnable releaseTask = new Runnable() {
-        public void run() { releaseProjection(); }
-    };
+    private static boolean stoppingBySelf = false; // 区分「自己 stop」与「系统 onStop」
 
     private CaptureManager() {}
 
-    /** 由 MainActivity 按钮触发，弹出系统授权框。 */
+    /** 由 MainActivity 按钮触发，弹出系统授权框（有 root 时先自动 appops 免弹窗）。 */
     public static void requestPermission(Activity activity, int requestCode) {
         if (Build.VERSION.SDK_INT < 21) return;
-        // 有 root 时先按 Tasker 的方式免掉后续授权弹窗（appops PROJECT_MEDIA allow）
         grantProjectMediaByRoot(activity.getApplicationContext());
         MediaProjectionManager mpm = (MediaProjectionManager)
                 activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -61,9 +54,8 @@ public final class CaptureManager {
     }
 
     /**
-     * 有 root 时用 Tasker 同款命令授予永久屏幕捕获权限，免去每次授权弹窗：
-     * appops set <pkg> PROJECT_MEDIA allow（Android 14+ 再写一次 settings 持久化）。
-     * 无 root 时静默跳过——用户可在电脑执行 adb shell appops set com.htserver PROJECT_MEDIA allow。
+     * 有 root 时用 Tasker 同款命令授予永久屏幕捕获权限，免去每次授权弹窗。
+     * 无 root 时静默跳过——用户可在电脑执行一次 adb shell appops set com.htserver PROJECT_MEDIA allow。
      */
     public static void grantProjectMediaByRoot(Context ctx) {
         try {
@@ -79,26 +71,35 @@ public final class CaptureManager {
         }
     }
 
-    /** 由 MainActivity.onActivityResult 调用：只保存授权令牌，不立即建投影。 */
+    /** 由 MainActivity.onActivityResult 调用：保存令牌；若模式变化则清理旧投影。 */
     public static void onActivityResult(Context ctx, int code, Intent data) {
         if (code == 0 || data == null) {
             L.e("截屏授权被拒绝");
-            releaseProjection();
+            forceStopProjection();
             resultCode = 0;
             resultData = null;
             return;
         }
+        // 换了新令牌：必须停掉旧投影（旧 token 已废），否则新 token 建不出来
+        if (resultData != null && !sameIntent(resultData, data)) forceStopProjection();
         resultCode = code;
         resultData = data;
-        L.i("截屏授权成功（已保存令牌，投影按需创建，空闲自动释放）");
+        L.i("截屏授权成功（已保存令牌）");
     }
 
-    /** 是否持有可用的截屏授权令牌（注意：不代表投影当前存活）。 */
+    private static boolean sameIntent(Intent a, Intent b) {
+        if (a == null || b == null) return false;
+        String sa = a.toURI();
+        String sb = b.toURI();
+        return sa != null && sa.equals(sb);
+    }
+
+    /** 是否持有可用的截屏授权令牌。 */
     public static boolean authorized() {
         return resultData != null && resultCode != 0;
     }
 
-    /** 按需创建投影，仅在真正截图时调用。 */
+    /** 按需创建投影：会话保活模式下只创建一次，之后一直复用。 */
     private static MediaProjection ensureProjection(Context ctx) {
         if (projection != null) return projection;
         if (resultData == null) return null;
@@ -107,54 +108,65 @@ public final class CaptureManager {
                     ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             final MediaProjection mp = mpm.getMediaProjection(resultCode, resultData);
             if (mp != null) {
-                // 监听系统停止投影（锁屏/用户撤销/其他录屏抢占），及时清理并提示重新授权
-                if (Build.VERSION.SDK_INT >= 21) {
-                    mp.registerCallback(new MediaProjection.Callback() {
-                        @Override
-                        public void onStop() {
-                            super.onStop();
-                            if (projection == mp) projection = null;
-                            L.w("系统已停止屏幕投影，下次截图需重新点「截屏授权」");
+                mp.registerCallback(new MediaProjection.Callback() {
+                    @Override
+                    public void onStop() {
+                        super.onStop();
+                        if (projection == mp) projection = null;
+                        if (!stoppingBySelf) {
+                            L.w("系统已停止屏幕投影（锁屏/被抢占/撤销授权），下次截图需重新点「截屏授权」");
                         }
-                    }, null);
-                }
+                    }
+                }, null);
                 projection = mp;
-                L.i("已临时创建屏幕投影（共享通知将短暂出现）");
+                L.i("已创建屏幕投影（会话保活，通知常驻）");
             }
         } catch (Throwable t) {
-            L.e("创建投影失败: " + t + "（如反复失败请重新点「截屏授权」）");
+            L.e("创建投影失败: " + t + "（请重新点「截屏授权」）");
             projection = null;
         }
         return projection;
     }
 
-    /** 释放投影，系统「正在共享屏幕」通知随之消失。 */
-    private static void releaseProjection() {
+    /** 强制停掉投影并清空令牌引用（换授权/拒绝时用）。 */
+    private static void forceStopProjection() {
         if (projection != null) {
+            stoppingBySelf = true;
             try { projection.stop(); } catch (Throwable ignored) {}
             projection = null;
-            L.i("已释放屏幕投影（共享通知应已消失）");
+            stoppingBySelf = false;
+            L.i("已停止屏幕投影");
         }
     }
 
-    /** 截图后安排空闲释放；连续截图会不断顺延，停下 IDLE_RELEASE_MS 后才释放。 */
-    private static void scheduleIdleRelease() {
-        if (releaseHandler == null) releaseHandler = new Handler(Looper.getMainLooper());
-        releaseHandler.removeCallbacks(releaseTask);
-        releaseHandler.postDelayed(releaseTask, IDLE_RELEASE_MS);
+    /** 截完即停模式：只停投影让通知消失（下次截图需重新授权）。 */
+    private static void stopAfterCapture(Context ctx) {
+        if (Prefs.projectionMode(ctx) != 1) return; // 默认保活模式不动
+        // 停投影但保留令牌：appops allow / root 下重新授权会自动通过
+        stoppingBySelf = true;
+        try { if (projection != null) projection.stop(); } catch (Throwable ignored) {}
+        projection = null;
+        stoppingBySelf = false;
+        L.i("截完即停：共享屏幕通知已消失（下次截图将尝试重新授权）");
+        // 令牌一次性机型：清空旧令牌，强制下次走新授权
+        resultData = null;
+        resultCode = 0;
+    }
+
+    /** 界面切换投影模式时调用：切到保活可复用现有投影；切到即停则先停掉。 */
+    public static void onModeChanged(Context ctx) {
+        if (Prefs.projectionMode(ctx) == 1) {
+            stopAfterCapture(ctx);
+        }
     }
 
     /**
-     * 截屏并保存到 outFile。无 root 但已授权时可用。
-     * 返回是否成功。截完不立即 stop，交给空闲计时器释放，兼顾连续截图。
+     * 截屏并保存到 outFile。返回是否成功。
      */
     public static boolean capture(Context ctx, File outFile) {
         if (Build.VERSION.SDK_INT < 21) return false;
         MediaProjection mp = ensureProjection(ctx);
-        if (mp == null) {
-            scheduleIdleRelease();
-            return false;
-        }
+        if (mp == null) return false;
         try {
             WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
             DisplayMetrics dm = new DisplayMetrics();
@@ -226,20 +238,16 @@ public final class CaptureManager {
             vd.release();
             reader.close();
             boolean ok = outFile.exists() && outFile.length() > 64;
-            scheduleIdleRelease();
+            stopAfterCapture(ctx);
             return ok;
         } catch (Throwable t) {
             L.e("截屏失败: " + t);
-            scheduleIdleRelease();
             return false;
         }
     }
 
-    /**
-     * 兼容旧调用：授权令牌保存在内存里，不再主动创建投影（避免通知常驻）。
-     * 进程重启后令牌丢失，需用户重新点「截屏授权」。
-     */
+    /** 兼容旧调用：投影改为按需创建，此处不再主动建。 */
     public static void restore(Context ctx) {
-        // no-op：投影改为按需创建
+        // no-op
     }
 }

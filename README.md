@@ -61,6 +61,9 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 | **引擎模式**（点击循环切换） | 自动（优先 root，回退无障碍）/ 仅 root / 仅无障碍 |
 | **开启无障碍服务** 按钮 | 有 root：直接写入系统启用列表，**免在列表里翻找、一键开启**；无 root：直达本服务详情页（API 24+）。状态区分「系统已勾选」与「服务已连接」 |
 | **截屏授权** 按钮 | 弹系统 MediaProjection 授权；有 root 时自动执行 `appops set <pkg> PROJECT_MEDIA allow` 免后续弹窗，无 root 可在电脑执行一次 `adb shell appops set com.htserver PROJECT_MEDIA allow` |
+| **输入通道**（点击循环切换） | 内置输入法 / 第三方广播 / 内置+广播。第三方广播走可编辑的发送 intent（默认 Trime `com.osfans.trime.Commit_tasker`），**接收端在你自己的 Lua 脚本里**，服务端只负责发 |
+| **编辑第三方广播协议** 按钮 | 自定义发送的 action、extra 键名、文字前缀（默认 `text=a`+文字），适配任意广播上屏方案 |
+| **截图模式**（点击循环切换） | 会话保活（默认，截图稳定、通知常驻）/ 截完即停（通知闪现，需重新授权） |
 | **复制日志 / 清除日志** 按钮 | 一键复制运行日志到剪贴板、清空内存日志，便于反馈问题 |
 | **命令端口 / 图片端口** | 默认 8765 / 8888，保存后自动重启服务 |
 | 重新检测 / 重启服务 / 停止服务 | 运维操作 |
@@ -74,11 +77,26 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 2. **无 root**：点按钮直达本服务的系统详情页（API 24+），直接打开开关。
 3. **状态可查**：界面显示「无障碍(系统)」= 系统里是否真的勾选（读 `Settings.Secure`），并单列「服务未连接」提示，避免误判。
 
-### 关于截屏的「共享屏幕通知」与授权弹窗（Tasker 同款机制）
+### 关于截屏的「共享屏幕通知」与授权弹窗（重要：真机修复说明）
 
-- 屏幕捕获时 Android 会显示「正在共享屏幕」通知——**这是系统级安全提示，应用层无法彻底隐藏**；但只要投影会话停止，通知立即消失。本版本采用 **Tasker 的做法**：截图按需创建投影、停手 5 秒后自动释放，通知只在截屏前后短暂出现，不再长期驻留。连续截图会复用同一会话。root 设备走 `screencap`，完全无此通知。
-- 每次截图要手动点授权框很烦。Tasker 用 `appops set <pkg> PROJECT_MEDIA allow` 免去这个弹窗——本版本**有 root 时自动执行该命令**；无 root 时在电脑执行一次 `adb shell appops set com.htserver PROJECT_MEDIA allow` 即可永久免弹窗。
+- **血泪教训**：早期版本「截完 5 秒自动 stop 投影」想让通知消失，结果在 MIUI 上出现你日志里的现象——**第一次截图成功，之后全部 `MediaProjection 截图失败`**。原因是 MIUI 的授权 token 是**一次性**的：`stop()` 后（`W 系统已停止屏幕投影`）再用旧 token 重建投影必然失败。
+- **默认改为「会话保活」**：拿到授权后保持投影会话存活、反复复用同一投影截图，**永不主动 stop**——截图稳定，代价是「正在共享屏幕」通知常驻（系统级提示，无法应用层隐藏）。这是稳定性与通知的权衡，推荐保持默认。
+- **可选「截完即停」**：点「截图模式」切换。每次截完停投影让通知消失，但下一张截图需要重新授权——root 或已 appops allow 时授权框自动通过，用户无感；否则需偶尔点一次「截屏授权」。仅适合截图频率很低的场景。
+- **免授权弹窗**：`appops set <pkg> PROJECT_MEDIA allow`（Tasker 同款）。本版本有 root 时自动执行；无 root 在电脑执行一次 `adb shell appops set com.htserver PROJECT_MEDIA allow` 即可永久免弹窗。
+- **root 设备**走 `screencap -p`，完全不经 MediaProjection、无此通知、无授权流程——最省心。
 - **为什么不能用「无障碍读取视图再重绘」代替截图**：无障碍 `AccessibilityNodeInfo` 只能拿到控件的**语义信息**（文字、类型、边界矩形），拿不到真实像素，也拿不到视频/图片/自绘 View/Canvas 的内容。用它能画出的只是「文字+方框」示意图，不是屏幕画面，因此截图只能走 `screencap` 或 `MediaProjection`。
+
+### 第三方输入法广播（接收端在 Lua）
+
+数字键/文字输入走「输入通道」，切到「第三方广播」时服务端发一个 intent（接收端是你自己 App/Lua 里的 BroadcastReceiver，服务端不含接收代码）：
+
+```
+action = com.osfans.trime.Commit_tasker   （可编辑）
+extra  = text                              （可编辑）
+value  = a + 文字                          （前缀可编辑，如 a1）
+```
+
+用「编辑第三方广播协议」按钮可改这三项，适配任意「广播接收后上屏」的方案；也可选「内置+广播」两条通道同时发。
 
 ---
 
@@ -184,6 +202,7 @@ ht-server-android/
 │   ├── TouchInjector.java        # root 触摸注入（input/sendevent）
 │   ├── HtAccessibility.java      # 无障碍服务（免 root 手势/全局动作/文字追加）
 │   ├── HtIme.java                # 内置输入法（数字键经 commitText 上屏，Tasker 式）
+│   ├── ExternalIme.java          # 第三方输入法广播发送（Trime Commit_tasker，接收端在 Lua）
 │   ├── NoRootExecutor.java       # 免 root 命令实现（媒体键/音量/数字/应用等）
 │   ├── CaptureManager.java       # MediaProjection 免 root 截屏
 │   ├── KeyMap.java / Prefs.java / L.java

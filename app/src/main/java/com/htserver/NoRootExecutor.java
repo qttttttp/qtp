@@ -44,19 +44,7 @@ public final class NoRootExecutor {
         // 不再因"找不到输入框"报 ERR——这正是「没输入框也能发送」的语义。
         if (kc >= KeyEvent.KEYCODE_0 && kc <= KeyEvent.KEYCODE_9) {
             String digit = String.valueOf((char) ('0' + (kc - KeyEvent.KEYCODE_0)));
-            // 通道一：内置输入法（需在系统设置里把本 App 输入法设为当前输入法）
-            if (HtIme.isCurrent(ctx)) {
-                HtIme.inputText(ctx, digit);
-                return "OK(输入 " + digit + ")";
-            }
-            // 通道二：无障碍追加（有焦点输入框时更稳）
-            HtAccessibility a = HtAccessibility.get();
-            if (a != null && a.appendText(digit)) {
-                return "OK(输入 " + digit + ")";
-            }
-            // 通道三：仍广播出去（切到本输入法或窗口获得焦点后可上屏），明确返回已发送。
-            HtIme.inputText(ctx, digit);
-            return "OK(已发送数字 " + digit + "，若未上屏请把「ht遥控输入法」设为当前输入法)";
+            return sendByChannel(digit, true);
         }
         // 媒体键
         int media = mediaKeycode(kc);
@@ -167,9 +155,39 @@ public final class NoRootExecutor {
     }
 
     public String inputText(String text) {
-        HtAccessibility a = HtAccessibility.get();
-        if (a == null) return "ERR: 无障碍服务未开启，无法输入文字";
-        return a.inputText(text) ? "OK(文字输入)" : "ERR: 未找到可输入焦点，请先点输入框";
+        return sendByChannel(text, false);
+    }
+
+    /**
+     * 按「输入通道」配置把文本送出去（数字键与文字输入共用）。
+     * channel: 0=仅内置输入法 1=仅第三方广播(Trime) 2=两者都发。
+     * 无障碍追加始终作为补充通道尝试，但结果以广播/输入法是否发出为准。
+     */
+    private String sendByChannel(String text, boolean append) {
+        int ch = Prefs.inputChannel(ctx);
+        boolean sent = false;
+        String via = "";
+        // 内置输入法：广播交给 HtIme 用 InputConnection.commitText 上屏
+        if (ch == 0 || ch == 2) {
+            HtIme.inputText(ctx, text);
+            sent = true;
+            via = "内置输入法";
+        }
+        // 第三方输入法广播（Trime Commit_tasker 等）
+        if (ch == 1 || ch == 2) {
+            boolean ok = ExternalIme.commit(ctx, text);
+            if (ok) {
+                sent = true;
+                via = via.isEmpty() ? "第三方输入法" : via + "+第三方输入法";
+            }
+        }
+        // 无障碍追加作为补充（有焦点输入框时更稳，尤其多位数字不覆盖）
+        if (append) {
+            HtAccessibility a = HtAccessibility.get();
+            if (a != null) a.appendText(text);
+        }
+        if (sent) return "OK(输入 " + text + " via " + via + ")";
+        return "ERR: 未配置可用的输入通道";
     }
 
     //==================================================================
@@ -201,16 +219,55 @@ public final class NoRootExecutor {
     }
 
     public String openApp(String spec) {
-        try {
-            String pkg = spec.trim();
-            Intent it = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
-            if (it == null) return "ERR: 找不到应用 " + pkg;
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(it);
-            return "OK(打开 " + pkg + ")";
-        } catch (Throwable t) {
-            return "ERR: 打开应用失败 " + t;
+        String pkg = spec.trim();
+        if (pkg.length() == 0 || pkg.indexOf('/') >= 0) {
+            // 含 / 的完整组件交给调用方；这里只接纯包名
+            if (pkg.indexOf('/') < 0) return "ERR: 包名不能为空";
         }
+        // root：monkey 最稳，不受后台启动限制
+        if (Shell.hasRoot()) {
+            String r = Shell.exec("monkey -p '" + pkg + "' -c android.intent.category.LAUNCHER 1", 6000);
+            String low = r.toLowerCase(java.util.Locale.US);
+            if (low.contains("error") || low.contains("failure") || low.contains("no activities")) {
+                // monkey 失败再试 am start
+                Shell.exec("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '" + pkg + "'", 6000);
+            }
+            return "OK(打开 " + pkg + ")";
+        }
+        // 无 root：多重启动尝试（MIUI 会拦截后台 startActivity）
+        PackageManager pm = ctx.getPackageManager();
+        Intent it = pm.getLaunchIntentForPackage(pkg);
+        if (it == null) {
+            // 尝试 LEANBACK（TV 应用常见入口）
+            it = new Intent(Intent.ACTION_MAIN);
+            it.addCategory("android.intent.category.LEANBACK_LAUNCHER");
+            it.setPackage(pkg);
+            if (pm.resolveActivity(it, 0) == null) {
+                it = new Intent(Intent.ACTION_MAIN);
+                it.addCategory(Intent.CATEGORY_LAUNCHER);
+                it.setPackage(pkg);
+            }
+        }
+        if (it == null || pm.resolveActivity(it, 0) == null) {
+            return "ERR: 找不到应用入口 " + pkg + "（该应用可能无桌面图标）";
+        }
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(it);
+        } catch (Throwable t) {
+            // 部分 ROM 需从无障碍服务上下文启动
+            try {
+                HtAccessibility acc = HtAccessibility.get();
+                if (acc != null) {
+                    acc.startActivity(it);
+                } else {
+                    return "ERR: 后台启动被系统拦截，请给本 App 开启「后台弹出界面/自启动」权限，或开启无障碍后重试：" + t;
+                }
+            } catch (Throwable t2) {
+                return "ERR: 打开应用失败：" + t2;
+            }
+        }
+        return "OK(打开 " + pkg + ")";
     }
 
     public String closeApp(String pkg) {

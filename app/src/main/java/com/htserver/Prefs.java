@@ -10,6 +10,12 @@ public final class Prefs {
     private static final String IMG_PORT = "img_port";
     private static final String MODE = "engine_mode";       // 0=自动 1=root 2=无障碍
     private static final String STREAM = "audio_stream";    // AudioManager.STREAM_*
+    // 输入通道：0=仅内置输入法 1=第三方广播(Trime) 2=两者都发
+    private static final String INPUT_CHANNEL = "input_channel";
+    private static final String EXT_IME_ACTION = "ext_ime_action";
+    private static final String EXT_IME_EXTRA = "ext_ime_extra";
+    private static final String EXT_IME_PREFIX = "ext_ime_prefix";
+    private static final String PROJECTION_MODE = "projection_mode"; // 0=会话保活(稳) 1=截完即停(通知闪)
 
     private Prefs() {}
 
@@ -31,4 +37,27 @@ public final class Prefs {
     public static void setPorts(Context c, int cmd, int img) {
         p(c).edit().putInt(CMD_PORT, cmd).putInt(IMG_PORT, img).commit();
     }
+
+    /** 输入通道 0=内置 1=第三方广播 2=两者都发 */
+    public static int inputChannel(Context c) { return p(c).getInt(INPUT_CHANNEL, 0); }
+    public static void setInputChannel(Context c, int v) { p(c).edit().putInt(INPUT_CHANNEL, v).commit(); }
+
+    public static String extImeAction(Context c) {
+        return p(c).getString(EXT_IME_ACTION, ExternalIme.DEFAULT_ACTION);
+    }
+    public static String extImeExtra(Context c) {
+        return p(c).getString(EXT_IME_EXTRA, ExternalIme.DEFAULT_EXTRA);
+    }
+    public static String extImePrefix(Context c) {
+        return p(c).getString(EXT_IME_PREFIX, ExternalIme.DEFAULT_PREFIX);
+    }
+    public static void setExtIme(Context c, String action, String extra, String prefix) {
+        p(c).edit().putString(EXT_IME_ACTION, action)
+              .putString(EXT_IME_EXTRA, extra)
+              .putString(EXT_IME_PREFIX, prefix).commit();
+    }
+
+    /** 投影模式 0=会话保活（默认，截图稳定）1=截完即停（通知闪现，需每次重建 token） */
+    public static int projectionMode(Context c) { return p(c).getInt(PROJECTION_MODE, 0); }
+    public static void setProjectionMode(Context c, int v) { p(c).edit().putInt(PROJECTION_MODE, v).commit(); }
 }

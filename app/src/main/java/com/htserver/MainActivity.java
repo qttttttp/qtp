@@ -1,6 +1,7 @@
 package com.htserver;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -30,6 +31,8 @@ public class MainActivity extends Activity {
     private EditText cmdPortEt;
     private EditText imgPortEt;
     private Button modeBtn;
+    private Button channelBtn;
+    private Button projectionBtn;
     private TextView authTip;
     private final Handler handler = new Handler();
 
@@ -100,26 +103,57 @@ public class MainActivity extends Activity {
                 CaptureManager.requestPermission(MainActivity.this, REQ_CAPTURE);
             }
         });
+        projectionBtn = new Button(this);
+        projectionBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                int m = (Prefs.projectionMode(MainActivity.this) + 1) % 2;
+                Prefs.setProjectionMode(MainActivity.this, m);
+                CaptureManager.onModeChanged(MainActivity.this);
+                applyProjection();
+                toast("截图模式：" + projectionName(m) + (m == 0 ? "（通知常驻，截图稳）" : "（通知闪现，需重新授权）"));
+            }
+        });
         auth.addView(a11yBtn, new LinearLayout.LayoutParams(0, -2, 1));
         auth.addView(captureBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        auth.addView(projectionBtn, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(auth, lp(-1, -2, 0, 0, 0, 4));
 
-        // 输入法设置：把内置「ht遥控输入法」设为当前输入法，数字键即可用 InputConnection 上屏
+        // 输入法设置 + 输入通道切换
+        LinearLayout imeRow = new LinearLayout(this);
+        imeRow.setOrientation(LinearLayout.HORIZONTAL);
         Button imeBtn = new Button(this);
-        imeBtn.setText("输入法设置（数字键用）");
+        imeBtn.setText("输入法设置");
         imeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 try {
                     Intent i = new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS);
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(i);
-                    toast("在输入法列表里启用「ht遥控输入法」并设为当前输入法");
+                    toast("启用「ht遥控输入法」或第三方输入法（如 Trime）");
                 } catch (Exception e) {
                     toast("无法打开输入法设置");
                 }
             }
         });
-        root.addView(imeBtn, lp(-1, -2, 0, 0, 0, 4));
+        channelBtn = new Button(this);
+        channelBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                int c = (Prefs.inputChannel(MainActivity.this) + 1) % 3;
+                Prefs.setInputChannel(MainActivity.this, c);
+                applyChannel();
+                toast("输入通道：" + channelName(c));
+            }
+        });
+        imeRow.addView(imeBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        imeRow.addView(channelBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(imeRow, lp(-1, -2, 0, 0, 0, 4));
+
+        Button extImeBtn = new Button(this);
+        extImeBtn.setText("编辑第三方广播协议（Trime 等）");
+        extImeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showExtImeDialog(); }
+        });
+        root.addView(extImeBtn, lp(-1, -2, 0, 0, 0, 4));
 
         authTip = new TextView(this);
         authTip.setTextSize(11);
@@ -245,10 +279,69 @@ public class MainActivity extends Activity {
 
     private void applyMode() {
         modeBtn.setText("引擎模式：" + modeName(Prefs.mode(this)) + "（点击切换）");
+        applyChannel();
+        applyProjection();
+    }
+
+    private void applyProjection() {
+        if (projectionBtn != null) {
+            projectionBtn.setText("截图模式：" + projectionName(Prefs.projectionMode(this)) + "（切换）");
+        }
+    }
+
+    private static String projectionName(int m) {
+        return m == 1 ? "截完即停" : "会话保活";
     }
 
     private static String modeName(int m) {
         return m == 1 ? "仅 root" : (m == 2 ? "仅无障碍" : "自动");
+    }
+
+    private void applyChannel() {
+        if (channelBtn != null) {
+            channelBtn.setText("输入通道：" + channelName(Prefs.inputChannel(this)) + "（切换）");
+        }
+    }
+
+    private static String channelName(int c) {
+        return c == 1 ? "第三方广播" : (c == 2 ? "内置+广播" : "内置输入法");
+    }
+
+    /** 编辑第三方发送 intent 的协议（接收端在客户端 Lua 里）。 */
+    private void showExtImeDialog() {
+        final EditText actionEt = new EditText(this);
+        actionEt.setHint("action");
+        actionEt.setText(Prefs.extImeAction(this));
+        final EditText extraEt = new EditText(this);
+        extraEt.setHint("extra 键名");
+        extraEt.setText(Prefs.extImeExtra(this));
+        final EditText prefixEt = new EditText(this);
+        prefixEt.setHint("文字前缀（可空）");
+        prefixEt.setText(Prefs.extImePrefix(this));
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int p = dp(6);
+        box.setPadding(p, p, p, p);
+        box.addView(actionEt, lp(-1, -2, 0, 0, 0, 4));
+        box.addView(extraEt, lp(-1, -2, 0, 0, 0, 4));
+        box.addView(prefixEt, lp(-1, -2, 0, 0, 0, 4));
+
+        new AlertDialog.Builder(this)
+                .setTitle("第三方输入广播协议")
+                .setMessage("发送值 = 前缀 + 文字。例：action=com.osfans.trime.Commit_tasker，extra=text，前缀=a → 发送 text=a1")
+                .setView(box)
+                .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        Prefs.setExtIme(MainActivity.this,
+                                actionEt.getText().toString().trim(),
+                                extraEt.getText().toString().trim(),
+                                prefixEt.getText().toString());
+                        toast("广播协议已保存");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     @Override
@@ -272,6 +365,7 @@ public class MainActivity extends Activity {
         b.append("本机 IP：").append(localIp()).append('\n');
         b.append("端口：命令 ").append(Prefs.cmdPort(this))
          .append(" / 图片 ").append(Prefs.imgPort(this)).append('\n');
+        b.append("输入通道：").append(channelName(Prefs.inputChannel(this))).append('\n');
         b.append("数字键输入法：").append(HtIme.isCurrent(this) ? "已设为当前输入法" : "未设为当前（点上方按钮设置）").append('\n');
         if (s != null && s.env != null) {
             RootEnv e = s.env;
