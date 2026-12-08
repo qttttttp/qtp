@@ -57,12 +57,28 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 
 | 设置项 | 说明 |
 |---|---|
+| **应用图标** | 已内置遥控器样式图标（各密度），桌面与通知栏均显示；通知栏小图标为白色剪影，兼容高版本 |
 | **引擎模式**（点击循环切换） | 自动（优先 root，回退无障碍）/ 仅 root / 仅无障碍 |
-| **无障碍设置** 按钮 | 跳转到系统无障碍设置，找到本 App 开启（免 root 必需） |
-| **截屏授权** 按钮 | 弹系统MediaProjection授权，允许后免 root 可截图 |
+| **开启无障碍服务** 按钮 | 有 root：直接写入系统启用列表，**免在列表里翻找、一键开启**；无 root：直达本服务详情页（API 24+）。状态区分「系统已勾选」与「服务已连接」 |
+| **截屏授权** 按钮 | 弹系统 MediaProjection 授权；有 root 时自动执行 `appops set <pkg> PROJECT_MEDIA allow` 免后续弹窗，无 root 可在电脑执行一次 `adb shell appops set com.htserver PROJECT_MEDIA allow` |
+| **复制日志 / 清除日志** 按钮 | 一键复制运行日志到剪贴板、清空内存日志，便于反馈问题 |
 | **命令端口 / 图片端口** | 默认 8765 / 8888，保存后自动重启服务 |
 | 重新检测 / 重启服务 / 停止服务 | 运维操作 |
 | 运行状态与运行日志 | 实时显示各能力是否可用、每次命令的执行结果 |
+
+### 为什么无障碍列表里找不到本应用（及解决办法）
+
+无障碍服务在系统列表里显示的是**服务名**「ht 服务端无障碍（遥控本机用）」，而非应用名，且部分国产 ROM 会折叠/过滤第三方服务。本版本做了三重保障：
+
+1. **有 root**：点「开启无障碍服务」直接写 `Settings.Secure`，无需在列表里找到它。
+2. **无 root**：点按钮直达本服务的系统详情页（API 24+），直接打开开关。
+3. **状态可查**：界面显示「无障碍(系统)」= 系统里是否真的勾选（读 `Settings.Secure`），并单列「服务未连接」提示，避免误判。
+
+### 关于截屏的「共享屏幕通知」与授权弹窗（Tasker 同款机制）
+
+- 屏幕捕获时 Android 会显示「正在共享屏幕」通知——**这是系统级安全提示，应用层无法彻底隐藏**；但只要投影会话停止，通知立即消失。本版本采用 **Tasker 的做法**：截图按需创建投影、停手 5 秒后自动释放，通知只在截屏前后短暂出现，不再长期驻留。连续截图会复用同一会话。root 设备走 `screencap`，完全无此通知。
+- 每次截图要手动点授权框很烦。Tasker 用 `appops set <pkg> PROJECT_MEDIA allow` 免去这个弹窗——本版本**有 root 时自动执行该命令**；无 root 时在电脑执行一次 `adb shell appops set com.htserver PROJECT_MEDIA allow` 即可永久免弹窗。
+- **为什么不能用「无障碍读取视图再重绘」代替截图**：无障碍 `AccessibilityNodeInfo` 只能拿到控件的**语义信息**（文字、类型、边界矩形），拿不到真实像素，也拿不到视频/图片/自绘 View/Canvas 的内容。用它能画出的只是「文字+方框」示意图，不是屏幕画面，因此截图只能走 `screencap` 或 `MediaProjection`。
 
 ---
 
@@ -171,8 +187,12 @@ ht-server-android/
 │   ├── NoRootExecutor.java       # 免 root 命令实现（媒体键/音量/数字/应用等）
 │   ├── CaptureManager.java       # MediaProjection 免 root 截屏
 │   ├── KeyMap.java / Prefs.java / L.java
-├── app/src/main/AndroidManifest.xml
-├── app/src/main/res/xml/accessibility_config.xml
-├── app/src/main/res/xml/input_method.xml    # 输入法声明
+├── app/src/main/AndroidManifest.xml          # 已声明 android:icon
+├── app/src/main/res/
+│   ├── mipmap-*/ic_launcher.png              # 遥控器图标（各密度）
+│   ├── drawable-*/ic_stat_notify.png         # 通知栏白色小图标
+│   ├── xml/accessibility_config.xml
+│   ├── xml/input_method.xml                  # 输入法声明
+│   └── values/strings.xml
 └── app/build.gradle              # minSdk 14，无第三方依赖
 ```

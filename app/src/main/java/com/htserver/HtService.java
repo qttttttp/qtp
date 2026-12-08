@@ -33,7 +33,7 @@ public class HtService extends Service {
             L.w("恢复截屏授权失败: " + t);
         }
         env = new RootEnv();
-        env.detect();
+        env.detect(this);
         dispatcher = new CommandDispatcher(this, env);
         startServers();
     }
@@ -48,7 +48,7 @@ public class HtService extends Service {
         stopServers();
         if (dispatcher == null) {
             env = new RootEnv();
-            env.detect();
+            env.detect(this);
             dispatcher = new CommandDispatcher(this, env);
         }
         int cmdPort = Prefs.cmdPort(this);
@@ -99,22 +99,32 @@ public class HtService extends Service {
     }
 
     private Notification buildNotification() {
+        int smallIcon = statIcon();
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel("htserver", "ht服务端",
                     NotificationManager.IMPORTANCE_LOW);
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(ch);
             return new Notification.Builder(this, "htserver")
-                    .setSmallIcon(android.R.drawable.stat_notify_more)
+                    .setSmallIcon(smallIcon)
                     .setContentTitle("ht服务端运行中")
                     .setContentText("接收手机遥控命令")
                     .build();
         }
         return new Notification.Builder(this)
-                .setSmallIcon(android.R.drawable.stat_notify_more)
+                .setSmallIcon(smallIcon)
                 .setContentTitle("ht服务端运行中")
                 .setContentText("接收手机遥控命令")
                 .build();
+    }
+
+    /** 通知栏小图标：用自带白色遥控器图标，找不到则回退系统图标。 */
+    private int statIcon() {
+        try {
+            int id = getResources().getIdentifier("ic_stat_notify", "drawable", getPackageName());
+            if (id != 0) return id;
+        } catch (Throwable ignored) {}
+        return android.R.drawable.stat_notify_more;
     }
 
     /** 供界面启动服务（兼容各版本）。 */

@@ -2,9 +2,12 @@ package com.htserver;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.ComponentName;
+import android.content.Context;
 import android.graphics.Path;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 /**
@@ -35,6 +38,53 @@ public class HtAccessibility extends AccessibilityService {
         instance = null;
         L.i("无障碍服务已断开");
         super.onDestroy();
+    }
+
+    /** 本服务的扁平组件名：com.htserver/com.htserver.HtAccessibility */
+    public static String componentName(Context ctx) {
+        return new ComponentName(ctx, HtAccessibility.class).flattenToString();
+    }
+
+    /**
+     * 系统「无障碍」设置里是否真的勾选了本服务（读 Settings.Secure）。
+     * 与 isReady() 不同：isReady 只看服务进程是否已连接。
+     */
+    public static boolean isEnabled(Context ctx) {
+        try {
+            String enabled = Settings.Secure.getString(ctx.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null || enabled.length() == 0) return false;
+            String full = componentName(ctx);
+            // 兼容两种写法：com.htserver/.HtAccessibility 与 com.htserver/com.htserver.HtAccessibility
+            String shortName = "com.htserver/." + HtAccessibility.class.getSimpleName();
+            return enabled.contains(full) || enabled.contains(shortName);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 有 root 时直接把本服务写入系统无障碍启用列表（免用户在列表里翻找）。
+     * 采用追加方式，不影响已开启的其他无障碍服务。返回是否成功。
+     */
+    public static boolean enableByRoot(Context ctx) {
+        try {
+            String full = componentName(ctx);
+            String cur = Shell.exec("settings get secure enabled_accessibility_services", 3000);
+            String val = cur == null ? "" : cur.trim();
+            if (val.length() == 0 || "null".equalsIgnoreCase(val)) {
+                val = full;
+            } else if (!val.contains(full)) {
+                val = val + ":" + full;
+            }
+            Shell.exec("settings put secure enabled_accessibility_services '" + val + "'", 4000);
+            Shell.exec("settings put secure accessibility_enabled 1", 4000);
+            L.i("root 已写入无障碍启用列表: " + val);
+            return true;
+        } catch (Throwable t) {
+            L.e("root 开启无障碍失败: " + t);
+            return false;
+        }
     }
 
     public static boolean isReady() {

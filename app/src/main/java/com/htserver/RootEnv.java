@@ -1,5 +1,7 @@
 package com.htserver;
 
+import android.content.Context;
+
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.util.Locale;
@@ -20,10 +22,11 @@ public final class RootEnv {
     public boolean screencap = false;
     public boolean sendevent = false;
     public String touchDevice = null;
-    public boolean a11y = false;          // 无障碍服务是否已开启
+    public boolean a11y = false;          // 无障碍服务是否已开启（系统勾选）
+    public boolean a11yConnected = false; // 无障碍服务是否已连接（进程在跑）
     public boolean projection = false;    // MediaProjection 是否已授权
 
-    public void detect() {
+    public void detect(Context ctx) {
         root = Shell.hasRoot();
 
         String input = Shell.exec("input", 3000).toLowerCase(Locale.US);
@@ -39,10 +42,13 @@ public final class RootEnv {
         String se = Shell.exec("sendevent", 3000).toLowerCase(Locale.US);
         sendevent = se.contains("sendevent") || se.contains("usage");
         touchDevice = findTouchDevice();
-        a11y = HtAccessibility.isReady();
+        a11yConnected = HtAccessibility.isReady();
+        // 优先读系统设置里的真实勾选状态；读不到再用服务连接状态兜底
+        a11y = ctx != null ? HtAccessibility.isEnabled(ctx) : a11yConnected;
         projection = CaptureManager.authorized();
 
-        L.i("能力: root=" + root + " a11y=" + a11y + " projection=" + projection
+        L.i("能力: root=" + root + " a11y(系统勾选)=" + a11y + " a11y(已连接)=" + a11yConnected
+                + " projection=" + projection
                 + " keyevent=" + inputKeyevent + " tap=" + inputTap
                 + " swipe=" + inputSwipe + " text=" + inputText
                 + " longpress=" + inputLongpress + " screencap=" + screencap
