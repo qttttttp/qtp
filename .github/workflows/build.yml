@@ -25,7 +25,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          # 缓存 Gradle 依赖与 wrapper 发行版，加速后续构建
           cache: gradle
 
       # 不使用 android-actions/setup-android@v3：
@@ -43,6 +42,104 @@ jobs:
           "$SM" "platforms;android-34" "build-tools;34.0.0"
           echo "已安装组件："
           "$SM" --list_installed 2>/dev/null | grep -E "platforms;android-34|build-tools;34.0.0" || true
+
+      # 自动重组工程：无论仓库里文件怎么放（平铺 / 子目录 / 部分缺失），
+      # 都重新定位 Java 源码、Manifest、资源，重建标准 Android 目录并写入构建脚本。
+      - name: 重组工程结构并写入构建脚本
+        run: |
+          set -e
+          echo "=== 重组前目录 ==="
+          find . -maxdepth 3 -type f | head -40
+
+          HTFILE=$(find . -name HtService.java -not -path '*/build/*' -not -path './.git/*' | head -1)
+          if [ -z "$HTFILE" ]; then echo "ERROR: 未找到 HtService.java，请确认 Java 源码已推送"; exit 1; fi
+          JROOT=$(dirname "$(dirname "$(dirname "$HTFILE")")")
+          MANIFEST=$(find . -name AndroidManifest.xml -not -path '*/build/*' -not -path './.git/*' | head -1)
+          RES=$(find . -type d -name res -not -path '*/build/*' -not -path './.git/*' | head -1)
+          echo "源码根: $JROOT"
+          echo "Manifest: $MANIFEST"
+          echo "资源目录: $RES"
+
+          rm -rf /tmp/htrebuild && mkdir -p /tmp/htrebuild
+          cp -r "$JROOT/com" /tmp/htrebuild/java_com
+          cp "$MANIFEST" /tmp/htrebuild/AndroidManifest.xml
+          cp -r "$RES" /tmp/htrebuild/res
+
+          rm -rf app
+          mkdir -p app/src/main/java app/src/main/res
+          cp -r /tmp/htrebuild/java_com app/src/main/java/com
+          cp /tmp/htrebuild/AndroidManifest.xml app/src/main/AndroidManifest.xml
+          cp -r /tmp/htrebuild/res/. app/src/main/res/
+          touch app/proguard-rules.pro
+
+          # 兜底：无障碍/输入法配置 XML 若不在 res 里，从仓库任意位置找回来
+          for xf in accessibility_config.xml input_method.xml; do
+            if [ ! -f "app/src/main/res/xml/$xf" ]; then
+              FOUND=$(find . -name "$xf" -not -path '*/build/*' -not -path './app/*' | head -1)
+              if [ -n "$FOUND" ]; then
+                mkdir -p app/src/main/res/xml
+                cp "$FOUND" "app/src/main/res/xml/$xf"
+                echo "补回配置: $xf"
+              fi
+            fi
+          done
+
+          cat > settings.gradle <<'GRADLE'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "HtServer"
+          include(":app")
+          GRADLE
+
+          cat > build.gradle <<'GRADLE'
+          plugins {
+              id 'com.android.application' version '8.1.4' apply false
+          }
+          GRADLE
+
+          cat > app/build.gradle <<'GRADLE'
+          apply plugin: 'com.android.application'
+          android {
+              namespace 'com.htserver'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.htserver'
+                  minSdkVersion 14
+                  targetSdkVersion 28
+                  versionCode 1
+                  versionName '1.0'
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              lintOptions {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
+          }
+          dependencies {}
+          GRADLE
+
+          cat > gradle.properties <<'PROPS'
+          org.gradle.jvmargs=-Xmx1024m
+          android.useAndroidX=false
+          android.enableJetifier=false
+          PROPS
+
+          echo "=== 重组后关键文件 ==="
+          find app -maxdepth 5 -type f | head -40
 
       - name: 赋予 gradlew 执行权限
         run: chmod +x ./gradlew

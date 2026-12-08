@@ -119,7 +119,8 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 
 > 密钥别名固定为 `htserver`，已写在 workflow 里，无需配置。密钥库为 JKS / RSA 2048 / 有效期 10000 天。
 > **密钥一旦丢失将无法给同一应用升级覆盖安装**，请妥善保存 `signing_secrets.txt` 与 `ht-release.jks`。
-> 若把本工程作为**子目录**放进已有仓库，需要同步修改 `build.yml` 里的执行路径（在对应步骤加 `working-directory:` 指向子目录）；作为独立仓库根目录则无需改动，开箱即用。
+
+> **关于目录结构**：workflow 内置「重组工程」步骤，会自动定位 Java 源码 / Manifest / 资源并重建标准 Android 目录、写入正确的 `build.gradle`，因此即使推送时文件被平铺到仓库根目录也能编译。只要保证 **Java 源码、`AndroidManifest.xml`、`res/` 这三样都推上去**即可，目录怎么放都能识别。前提：源码里要有 `HtService.java`（作为定位锚点）。
 
 ### 方式 B：本地 Android Studio 构建
 
