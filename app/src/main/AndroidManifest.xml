@@ -64,5 +64,14 @@
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
+
+        <!-- 通知点击退出：仅本应用广播，外部不可触发 -->
+        <receiver
+            android:name=".StopReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.htserver.STOP" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

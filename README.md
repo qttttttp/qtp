@@ -67,7 +67,21 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 | **复制日志 / 清除日志** 按钮 | 一键复制运行日志到剪贴板、清空内存日志，便于反馈问题 |
 | **命令端口 / 图片端口** | 默认 8765 / 8888，保存后自动重启服务 |
 | 重新检测 / 重启服务 / 停止服务 | 运维操作 |
-| 运行状态与运行日志 | 实时显示各能力是否可用、每次命令的执行结果 |
+| **通知栏点击退出** | 下拉点击常驻通知即「停止服务 + 退出 App 进程」，无需回主界面操作；通知文案实时显示本机 IP、命令端口 |
+| 运行状态 | 已去除顶部提示区，各状态直接显示在对应按钮上：引擎按钮显示 root 有无、无障碍/截屏按钮显示已开启✓/点开启✗、输入法按钮显示是否当前、通道按钮显示当前通道 |
+
+> 主界面为统一高度的按钮网格（无参差的提示文字），所有状态实时刷新到按钮文案里。本机 IP 同时显示在通知栏，便于手机端连接。
+
+### `~获取应用~` 命令参数
+
+| 发送命令 | 返回内容 |
+|---|---|
+| `~获取应用~` / `~获取应用~第三方` | 第三方应用（默认） |
+| `~获取应用~系统` / `~获取应用~system` | 系统应用 |
+| `~获取应用~全部` / `~获取应用~all` | 全部应用 |
+| `~获取应用~微信`（任意文字） | 在全部应用里按**名称/包名**模糊搜索 |
+
+返回每行 `名称 包名`（兼容客户端解析）。无需 root，走 PackageManager（兼容 Android 4.0+），按名称排序。
 
 ### 为什么无障碍列表里找不到本应用（及解决办法）
 
@@ -118,7 +132,7 @@ value  = a + 文字                          （前缀可编辑，如 a1）
 | `~右击~` | 上次坐标长按 | `dispatchGesture` 长按 |
 | `~输入~文本` | `input text` / ADBKeyboard（中文） | 无障碍 `ACTION_SET_TEXT` 写入焦点输入框（支持中文） |
 | `~截屏~<stamp>` | `screencap -p` | MediaProjection 截屏（需一次授权） |
-| `~获取应用~` | `pm list packages -3` | `PackageManager.getInstalledPackages` |
+| `~获取应用~[参数]`（参数见上节：空/系统/全部/名称关键字） | `PackageManager`（无需 root，带名称，按名称排序） | `PackageManager.getInstalledPackages` |
 | `~应用开~<包名>` | `monkey` / `am start` | `getLaunchIntentForPackage` + `startActivity` |
 | `~应用关~<包名>` | `am force-stop` | `killBackgroundProcesses`（无 root 无法强停前台应用） |
 | `~切换输入法~<序号>` | `ime list -s` + `ime set` | 打开输入法设置让用户选（无 root 无法静默切换） |
@@ -191,9 +205,10 @@ value  = a + 文字                          （前缀可编辑，如 a1）
 ```
 ht-server-android/
 ├── app/src/main/java/com/htserver/
-│   ├── MainActivity.java         # UI：状态/引擎模式/端口/授权/日志
-│   ├── HtService.java            # 前台常驻服务，启动两个 HTTP 端口
+│   ├── MainActivity.java         # UI：统一按钮网格，状态显示在按钮上
+│   ├── HtService.java            # 前台常驻服务，启动两个 HTTP 端口；通知显示 IP/端口，点击退出
 │   ├── BootReceiver.java         # 开机自启
+│   ├── StopReceiver.java         # 通知点击：停止服务 + 退出 App 进程
 │   ├── CmdServer.java            # 8765：POST k=<命令>
 │   ├── ImageServer.java          # 8888：GET 截图
 │   ├── TinyHttpServer.java       # 零依赖 HTTP 服务

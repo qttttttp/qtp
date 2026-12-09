@@ -3,11 +3,15 @@ package com.htserver;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+
+import java.util.Locale;
 
 /** 常驻前台服务：启动 8765 命令服务 + 8888 图片服务。 */
 public class HtService extends Service {
@@ -100,6 +104,9 @@ public class HtService extends Service {
 
     private Notification buildNotification() {
         int smallIcon = statIcon();
+        PendingIntent pi = stopPendingIntent();
+        String text = "IP " + localIp() + " · 端口 " + Prefs.cmdPort(this)
+                + " · 点击退出";
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel("htserver", "ht服务端",
                     NotificationManager.IMPORTANCE_LOW);
@@ -108,14 +115,40 @@ public class HtService extends Service {
             return new Notification.Builder(this, "htserver")
                     .setSmallIcon(smallIcon)
                     .setContentTitle("ht服务端运行中")
-                    .setContentText("接收手机遥控命令")
+                    .setContentText(text)
+                    .setContentIntent(pi)
+                    .setOngoing(true)
                     .build();
         }
         return new Notification.Builder(this)
                 .setSmallIcon(smallIcon)
                 .setContentTitle("ht服务端运行中")
-                .setContentText("接收手机遥控命令")
+                .setContentText(text)
+                .setContentIntent(pi)
+                .setOngoing(true)
                 .build();
+    }
+
+    /** 通知点击 → StopReceiver：停止服务并退出应用。API31+ 需 FLAG_IMMUTABLE。 */
+    private PendingIntent stopPendingIntent() {
+        Intent it = new Intent(StopReceiver.ACTION_STOP).setPackage(getPackageName());
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getBroadcast(this, 1001, it, flags);
+    }
+
+    private String localIp() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return "未知";
+            int i = wm.getConnectionInfo().getIpAddress();
+            if (i == 0) return "未连WiFi";
+            return String.format(Locale.US, "%d.%d.%d.%d",
+                    i & 0xff, (i >> 8) & 0xff, (i >> 16) & 0xff, (i >> 24) & 0xff);
+        } catch (Throwable t) {
+            return "未知";
+        }
     }
 
     /** 通知栏小图标：用自带白色遥控器图标，找不到则回退系统图标。 */

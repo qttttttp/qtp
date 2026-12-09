@@ -64,7 +64,7 @@ public final class CommandDispatcher {
             if ("右击".equals(name)) return doRightClick();
             if ("输入".equals(name)) return doInput(arg);
             if ("截屏".equals(name)) return doScreenshot(arg);
-            if ("获取应用".equals(name)) return doListApps();
+            if ("获取应用".equals(name)) return doListApps(arg);
             if ("应用开".equals(name)) return doOpenApp(arg);
             if ("应用关".equals(name)) return doCloseApp(arg);
             if ("切换输入法".equals(name)) return doSwitchIme(arg);
@@ -203,19 +203,30 @@ public final class CommandDispatcher {
     //------------------------------------------------------------------
     // 应用列表 / 打开 / 关闭
     //------------------------------------------------------------------
-    private String doListApps() {
-        if (!useRoot()) return noRoot.listApps();
-        String out = Shell.exec("pm list packages -3", 5000);
-        List<String> apps = new ArrayList<String>();
-        for (String line : out.split("\n")) {
-            String s = line.trim();
-            if (s.startsWith("package:")) s = s.substring(8);
-            if (s.contains(".") && !s.contains(" ")) apps.add(s);
+    /**
+     * ~获取应用~[参数]
+     *   空 / "第三方" / "user"       → 第三方应用（默认）
+     *   "系统" / "system"            → 系统应用
+     *   "全部" / "all"               → 全部应用
+     *   其他文字                     → 按名称/包名模糊搜索（在全部应用里找）
+     * 统一走 PackageManager，带应用名称，且无需 root（兼容 Android 4.0+）。
+     */
+    private String doListApps(String arg) {
+        String a = arg == null ? "" : arg.trim();
+        String low = a.toLowerCase(java.util.Locale.US);
+        if (a.isEmpty() || "第三方".equals(a) || "user".equals(low)
+                || "third".equals(low) || "3".equals(a)) {
+            return noRoot.listApps(0, "");
         }
-        if (apps.isEmpty()) return noRoot.listApps(); // root 取不到则回退
-        StringBuilder sb = new StringBuilder();
-        for (String a : apps) sb.append(a).append('\n');
-        return sb.toString();
+        if ("系统".equals(a) || "system".equals(low) || "sys".equals(low)
+                || "s".equals(low)) {
+            return noRoot.listApps(1, "");
+        }
+        if ("全部".equals(a) || "all".equals(low) || "a".equals(low)) {
+            return noRoot.listApps(2, "");
+        }
+        // 任意关键字：在全部应用里按名称/包名搜索
+        return noRoot.listApps(2, a);
     }
 
     private String doOpenApp(String spec) {

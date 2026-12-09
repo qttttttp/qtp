@@ -10,8 +10,12 @@ import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.view.KeyEvent;
 
+import java.text.Collator;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 无 root 执行引擎（面向安卓高版本）。
@@ -193,29 +197,55 @@ public final class NoRootExecutor {
     //==================================================================
     // 应用：列表 / 打开 / 关闭
     //==================================================================
-    public String listApps() {
+    /**
+     * 应用列表。
+     * filter 语义（由 CommandDispatcher 解析后传入 mode/keyword）：
+     *   mode 0=第三方(默认) 1=系统 2=全部；keyword 非空则按名称/包名模糊过滤。
+     * 返回每行 "名称 包名"，兼容客户端 parseAppList（按含点包名提取）。
+     */
+    public String listApps(int mode, String keyword) {
         try {
             PackageManager pm = ctx.getPackageManager();
             List<PackageInfo> pkgs = pm.getInstalledPackages(0);
+            String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.US);
+            final Collator coll = Collator.getInstance(Locale.CHINA);
             List<String> lines = new ArrayList<String>();
             for (PackageInfo pi : pkgs) {
                 ApplicationInfo ai = pi.applicationInfo;
-                // 只列用户应用（第三方），过滤系统应用
-                if (ai != null && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                if (ai == null) continue;
+                boolean sys = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+                        || (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
+                if (mode == 0 && sys) continue;   // 仅第三方
+                if (mode == 1 && !sys) continue;  // 仅系统
                 String label = "";
                 try {
                     label = pm.getApplicationLabel(ai).toString();
                 } catch (Throwable ignored) {
                 }
-                lines.add((label.isEmpty() ? pi.packageName : label) + " " + pi.packageName);
+                if (label.isEmpty()) label = pi.packageName;
+                // 关键字过滤：名称或包名包含（不区分大小写）
+                if (kw.length() > 0
+                        && !label.toLowerCase(Locale.US).contains(kw)
+                        && !pi.packageName.toLowerCase(Locale.US).contains(kw)) continue;
+                lines.add(label + " " + pi.packageName);
             }
-            if (lines.isEmpty()) return "ERR: 未获取应用列表";
+            Collections.sort(lines, new Comparator<String>() {
+                public int compare(String a, String b) {
+                    return coll.compare(a, b);
+                }
+            });
+            if (lines.isEmpty()) return "ERR: 未找到匹配的应用";
             StringBuilder sb = new StringBuilder();
             for (String l : lines) sb.append(l).append('\n');
             return sb.toString();
         } catch (Throwable t) {
             return "ERR: 获取应用列表失败 " + t;
         }
+    }
+
+    /** 兼容旧调用：第三方应用列表。 */
+    public String listApps() {
+        return listApps(0, "");
     }
 
     public String openApp(String spec) {
