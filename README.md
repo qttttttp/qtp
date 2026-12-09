@@ -67,6 +67,7 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 | **复制日志 / 清除日志** 按钮 | 一键复制运行日志到剪贴板、清空内存日志，便于反馈问题 |
 | **命令端口 / 图片端口** | 默认 8765 / 8888，保存后自动重启服务 |
 | 重新检测 / 重启服务 / 停止服务 | 运维操作 |
+| **权限设置（后台弹窗/自启动）** 按钮 | 直达本应用的系统「应用信息」详情页，开启「后台弹出界面 / 自启动 / 关联启动 / 省电无限制」。**这是「应用开」在 MIUI/HyperOS 上生效的前提** |
 | **通知栏点击退出** | 下拉点击常驻通知即「停止服务 + 退出 App 进程」，无需回主界面操作；通知文案实时显示本机 IP、命令端口 |
 | 运行状态 | 已去除顶部提示区，各状态直接显示在对应按钮上：引擎按钮显示 root 有无、无障碍/截屏按钮显示已开启✓/点开启✗、输入法按钮显示是否当前、通道按钮显示当前通道 |
 
@@ -102,15 +103,26 @@ App 启动时自动检测 root / 无障碍 / 截屏授权 / input 各子命令�
 
 ### 第三方输入法广播（接收端在 Lua）
 
-数字键/文字输入走「输入通道」，切到「第三方广播」时服务端发一个 intent（接收端是你自己 App/Lua 里的 BroadcastReceiver，服务端不含接收代码）：
+数字键/文字输入走「输入通道」，切到「第三方广播」时服务端发一个 intent（接收端是你自己 App/Lua 里的 BroadcastReceiver，服务端不含接收代码）。点「编辑第三方广播协议」可配置**完整 Intent：任意个 extra、package、category、flags、data、type**，值里用 `%TEXT%` 占位本次文字。
+
+配置串每行一条、`|` 分隔（「编辑」弹窗里有说明，带「恢复默认」）：
 
 ```
-action = com.osfans.trime.Commit_tasker   （可编辑）
-extra  = text                              （可编辑）
-value  = a + 文字                          （前缀可编辑，如 a1）
+A|com.osfans.trime.Commit_tasker      # action
+PKG|包名                              # 可选，指定接收方包名
+CAT|android.intent.category.DEFAULT   # 可选，可多行（多个分类）
+FLAG|268435456                        # 可选，十进制 Intent flags
+DATA|content://...                    # 可选，setData
+TYPE|text/plain                       # 可选，setType
+E|s|text|a%TEXT%                      # extra：可多行；类型 s/i/l/b/f=字符串/整数/长整/布尔/浮点
+E|i|count|3                           # 例：再附加一个整数参数
+E|b|force|true                        # 例：再附加一个布尔参数
 ```
 
-用「编辑第三方广播协议」按钮可改这三项，适配任意「广播接收后上屏」的方案；也可选「内置+广播」两条通道同时发。
+- `%TEXT%` 发送时替换为本次数字/文字；不含占位符的 extra 作为**固定参数**每次都带上（便于一次广播传多个参数给 Lua）。
+- 默认配置即 Trime：`A|com.osfans.trime.Commit_tasker` + `E|s|text|a%TEXT%`（发送 `text=a1`）。
+- 旧的「action + 单 extra + 前缀」配置会自动转换成新格式，不会丢失。
+- 也可选「内置+广播」两条通道同时发。
 
 ---
 
@@ -133,11 +145,13 @@ value  = a + 文字                          （前缀可编辑，如 a1）
 | `~输入~文本` | `input text` / ADBKeyboard（中文） | 无障碍 `ACTION_SET_TEXT` 写入焦点输入框（支持中文） |
 | `~截屏~<stamp>` | `screencap -p` | MediaProjection 截屏（需一次授权） |
 | `~获取应用~[参数]`（参数见上节：空/系统/全部/名称关键字） | `PackageManager`（无需 root，带名称，按名称排序） | `PackageManager.getInstalledPackages` |
-| `~应用开~<包名>` | `monkey` / `am start` | `getLaunchIntentForPackage` + `startActivity` |
+| `~应用开~<包名>`（也支持 `包名/Activity`） | `monkey` / `am start` | 无障碍服务上下文 `startActivity` 优先，回退应用上下文，并用前台窗口事件验证真实结果 |
 | `~应用关~<包名>` | `am force-stop` | `killBackgroundProcesses`（无 root 无法强停前台应用） |
 | `~切换输入法~<序号>` | `ime list -s` + `ime set` | 打开输入法设置让用户选（无 root 无法静默切换） |
 
 普通命令响应体客户端只做一行显示；应用列表必须保留换行。
+
+> **`~应用开~` 在 MIUI/HyperOS 上不生效怎么办**：国产 ROM 会**静默拦截**后台服务发起的 `startActivity`（不抛异常），旧版因此误报 `OK` 却没真正打开。本版已改为**优先从已连接的无障碍服务上下文启动**（后台限制更宽松），启动后**用无障碍的前台窗口事件确认目标应用真的到了前台**才返回 `OK`，否则明确返回 `ERR`。若仍失败，请点主界面「权限设置」按钮，为本 App 开启 **后台弹出界面 / 自启动 / 关联启动 / 省电无限制** 四项权限后再试。TV 应用可尝试 `包名/Activity` 完整组件形式。
 
 ---
 
@@ -154,6 +168,11 @@ value  = a + 文字                          （前缀可编辑，如 a1）
    - `app-debug.apk` — 调试签名，可直接安装。
    - `app-release-unsigned.apk` — 未签名（未配置签名 Secrets 时才有）。
 4. Workflow 使用 JDK 17 + Android SDK 34 构建 AGP 8.1.4 / Gradle 8.2；首次约 3–5 分钟，依赖会被缓存加速。
+
+> **关于「构建时间对不上」——时区问题**：GitHub Actions 的 runner 全程使用 **UTC**，Actions 页面显示的 run 时间、日志时间戳、`schedule` cron 触发时刻都是 UTC，**比北京时间慢 8 小时**（例：页面显示 01:00 = 北京 09:00）。这是正常现象，不是构建出错。注意 job 里写 `env: TZ: Asia/Shanghai` 只影响脚本内 `date` 的打印，**不改变 GitHub 页面时间和 cron 触发时刻**（cron 由 GitHub 调度器按 UTC 计算）。
+> - 想让日志里打印北京时间：脚本里用 `TZ=Asia/Shanghai date '+%F %T'`（或 `date -d '+8 hours'`）；若精简镜像无 tzdata，用 `date -u -d '+8 hours'`。
+> - 想让 cron 在北京时间 09:00 触发：写成 `cron: '0 1 * * *'`（UTC 01:00）。
+> - 想给 APK 文件名带北京时间：`NAME_TS="$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)"` 再拼进文件名/artifact 名。
 
 #### 配置 APK 签名密钥（让 release 自动签名）
 

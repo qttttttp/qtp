@@ -17,6 +17,10 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public class HtAccessibility extends AccessibilityService {
     private static HtAccessibility instance;
 
+    // 最近一次前台窗口的包名与时间，用于验证 startActivity 是否真的把目标应用切到前台
+    private static volatile String fgPkg = "";
+    private static volatile long fgTime = 0;
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -26,7 +30,44 @@ public class HtAccessibility extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
-        // 不需要处理事件，仅用于保持服务存活与手势能力
+        // 顺带记录前台窗口包名：用于确认「应用开」是否真的把目标切到前台
+        // （MIUI 拦截后台 startActivity 时不抛异常，仅靠返回值会误报成功）
+        try {
+            if (event != null && event.getEventType() == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                CharSequence p = event.getPackageName();
+                if (p != null && p.length() > 0) {
+                    fgPkg = p.toString();
+                    fgTime = System.currentTimeMillis();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 等待指定包名的应用真正出现在前台窗口（由无障碍 window 状态事件确认）。
+     * @param pkg 目标包名
+     * @param timeoutMs 最长等待毫秒
+     * @return true=确认到达前台
+     */
+    public static boolean waitForForeground(String pkg, long timeoutMs) {
+        long start = System.currentTimeMillis();
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            String cur = fgPkg;
+            long t = fgTime;
+            if (pkg != null && pkg.equals(cur) && t > 0
+                    && t >= start - 500) return true; // 事件在发起后到达（含 500ms 容差）
+            try {
+                Thread.sleep(80);
+            } catch (InterruptedException ignored) {
+            }
+        }
+        return false;
+    }
+
+    /** 最近一次观察到的前台包名（日志用）。 */
+    public static String lastForegroundPkg() {
+        return fgPkg;
     }
 
     @Override

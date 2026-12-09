@@ -2,12 +2,16 @@ package com.htserver;
 
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
+import android.os.Build;
+import android.provider.Settings;
 import android.view.KeyEvent;
 
 import java.text.Collator;
@@ -249,55 +253,98 @@ public final class NoRootExecutor {
     }
 
     public String openApp(String spec) {
-        String pkg = spec.trim();
-        if (pkg.length() == 0 || pkg.indexOf('/') >= 0) {
-            // 含 / 的完整组件交给调用方；这里只接纯包名
-            if (pkg.indexOf('/') < 0) return "ERR: 包名不能为空";
-        }
+        String raw = spec == null ? "" : spec.trim();
+        if (raw.length() == 0) return "ERR: 包名不能为空";
+
         // root：monkey 最稳，不受后台启动限制
         if (Shell.hasRoot()) {
-            String r = Shell.exec("monkey -p '" + pkg + "' -c android.intent.category.LAUNCHER 1", 6000);
+            String r = Shell.exec("monkey -p '" + raw + "' -c android.intent.category.LAUNCHER 1", 6000);
             String low = r.toLowerCase(java.util.Locale.US);
             if (low.contains("error") || low.contains("failure") || low.contains("no activities")) {
-                // monkey 失败再试 am start
-                Shell.exec("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '" + pkg + "'", 6000);
+                Shell.exec("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '" + raw + "'", 6000);
             }
-            return "OK(打开 " + pkg + ")";
+            return "OK(打开 " + raw + ")";
         }
-        // 无 root：多重启动尝试（MIUI 会拦截后台 startActivity）
+
+        // ===== 无 root =====
+        // 关键修复：MIUI/国产 ROM 拦截后台 startActivity 时「不抛异常」，
+        // 所以旧逻辑直接 return OK 会误报。这里改为：无障碍优先启动 + 前台事件验证。
         PackageManager pm = ctx.getPackageManager();
-        Intent it = pm.getLaunchIntentForPackage(pkg);
-        if (it == null) {
-            // 尝试 LEANBACK（TV 应用常见入口）
+        Intent it;
+        int slash = raw.indexOf('/');
+        if (slash > 0) {
+            // 完整组件：com.pkg/.Activity 或 com.pkg/com.pkg.Activity
+            String pkg = raw.substring(0, slash);
+            String act = raw.substring(slash + 1);
+            if (act.startsWith(".")) act = pkg + act;
             it = new Intent(Intent.ACTION_MAIN);
-            it.addCategory("android.intent.category.LEANBACK_LAUNCHER");
-            it.setPackage(pkg);
-            if (pm.resolveActivity(it, 0) == null) {
+            it.setComponent(new ComponentName(pkg, act));
+        } else {
+            String pkg = raw;
+            it = pm.getLaunchIntentForPackage(pkg);
+            if (it == null) {
+                // TV 应用常见：LEANBACK 入口
                 it = new Intent(Intent.ACTION_MAIN);
-                it.addCategory(Intent.CATEGORY_LAUNCHER);
+                it.addCategory("android.intent.category.LEANBACK_LAUNCHER");
                 it.setPackage(pkg);
+                if (pm.resolveActivity(it, 0) == null) {
+                    it = new Intent(Intent.ACTION_MAIN);
+                    it.addCategory(Intent.CATEGORY_LAUNCHER);
+                    it.setPackage(pkg);
+                }
             }
-        }
-        if (it == null || pm.resolveActivity(it, 0) == null) {
-            return "ERR: 找不到应用入口 " + pkg + "（该应用可能无桌面图标）";
+            if (it == null || pm.resolveActivity(it, 0) == null) {
+                return "ERR: 找不到应用入口 " + pkg + "（可试「包名/Activity」完整组件）";
+            }
         }
         it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            ctx.startActivity(it);
-        } catch (Throwable t) {
-            // 部分 ROM 需从无障碍服务上下文启动
+        it.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        String target = it.getComponent() != null
+                ? it.getComponent().getPackageName() : raw;
+
+        // 启动前若目标已在前台，直接成功（避免验证误判）
+        if (target.equals(HtAccessibility.lastForegroundPkg())) {
+            return "OK(已在前台 " + target + ")";
+        }
+
+        Throwable lastErr = null;
+        boolean called = false;
+        // 首选：无障碍服务上下文启动——它是系统绑定服务，多数 ROM 对它的后台启动更宽松
+        HtAccessibility acc = HtAccessibility.get();
+        if (acc != null) {
             try {
-                HtAccessibility acc = HtAccessibility.get();
-                if (acc != null) {
-                    acc.startActivity(it);
-                } else {
-                    return "ERR: 后台启动被系统拦截，请给本 App 开启「后台弹出界面/自启动」权限，或开启无障碍后重试：" + t;
-                }
-            } catch (Throwable t2) {
-                return "ERR: 打开应用失败：" + t2;
+                acc.startActivity(it);
+                called = true;
+                L.i("openApp: 经无障碍服务上下文启动 " + target);
+            } catch (Throwable t) {
+                lastErr = t;
+                L.w("openApp: 无障碍启动异常 " + t);
             }
         }
-        return "OK(打开 " + pkg + ")";
+        // 回退：应用上下文
+        if (!called) {
+            try {
+                ctx.startActivity(it);
+                called = true;
+                L.i("openApp: 经应用上下文启动 " + target);
+            } catch (Throwable t) {
+                lastErr = t;
+                L.w("openApp: 应用上下文启动异常 " + t);
+            }
+        }
+        if (!called) {
+            return "ERR: 启动请求失败 " + (lastErr == null ? "" : lastErr);
+        }
+
+        // 真实验证：等目标应用窗口到前台（收到事件立即返回，最多 2.5 秒）
+        if (HtAccessibility.waitForForeground(target, 2500)) {
+            return "OK(已打开 " + target + ")";
+        }
+
+        // 未确认到前台——给出可执行引导，不再误报 OK
+        L.w("openApp 未确认到前台: " + target + "（最近前台=" + HtAccessibility.lastForegroundPkg() + "）");
+        return "ERR: 已发出启动请求但「" + target + "」未到前台，后台启动被系统拦截。请给本 App 开启"
+                + "「后台弹出界面 / 自启动 / 关联启动」权限（主界面「权限设置」按钮可直达）。";
     }
 
     public String closeApp(String pkg) {

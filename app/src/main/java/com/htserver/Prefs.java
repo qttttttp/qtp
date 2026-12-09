@@ -15,6 +15,8 @@ public final class Prefs {
     private static final String EXT_IME_ACTION = "ext_ime_action";
     private static final String EXT_IME_EXTRA = "ext_ime_extra";
     private static final String EXT_IME_PREFIX = "ext_ime_prefix";
+    // 完整第三方 Intent 配置（序列化串，见 ExternalIme.parseConfig）；非空时优先于上面三项。
+    private static final String EXT_INTENT_CFG = "ext_intent_cfg";
     private static final String PROJECTION_MODE = "projection_mode"; // 0=会话保活(稳) 1=截完即停(通知闪)
 
     private Prefs() {}
@@ -55,6 +57,14 @@ public final class Prefs {
         p(c).edit().putString(EXT_IME_ACTION, action)
               .putString(EXT_IME_EXTRA, extra)
               .putString(EXT_IME_PREFIX, prefix).commit();
+    }
+
+    /** 完整 Intent 配置串（ExternalIme 序列化格式）；空串表示未配置，回退到旧三项。 */
+    public static String extIntentCfg(Context c) {
+        return p(c).getString(EXT_INTENT_CFG, "");
+    }
+    public static void setExtIntentCfg(Context c, String cfg) {
+        p(c).edit().putString(EXT_INTENT_CFG, cfg == null ? "" : cfg).commit();
     }
 
     /** 投影模式 0=会话保活（默认，截图稳定）1=截完即停（通知闪现，需每次重建 token） */

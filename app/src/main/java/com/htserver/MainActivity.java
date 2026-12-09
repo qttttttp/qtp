@@ -198,6 +198,15 @@ public class MainActivity extends Activity {
         ops.addView(stop, cell());
         root.addView(ops, rowFull());
 
+        // 7.5) 权限设置：直达本应用详情页，开启「后台弹出界面/自启动/关联启动」，
+        //       解决 MIUI 等 ROM 拦截后台启动应用导致「应用开」无效的问题
+        Button permBtn = mkBtn();
+        permBtn.setText("权限设置（后台弹窗/自启动）");
+        permBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openAppDetails(); }
+        });
+        root.addView(permBtn, rowFull());
+
         // 8) 日志按钮：复制 / 清除（两等分）
         LinearLayout logBar = row();
         Button copyLogBtn = mkBtn();
@@ -264,37 +273,46 @@ public class MainActivity extends Activity {
         return c == 1 ? "广播" : (c == 2 ? "双通道" : "内置");
     }
 
-    /** 编辑第三方发送 intent 的协议（接收端在客户端 Lua 里）。 */
+    /** 编辑第三方发送 intent 的完整配置（接收端在客户端 Lua 里）。 */
     private void showExtImeDialog() {
-        final EditText actionEt = new EditText(this);
-        actionEt.setHint("action");
-        actionEt.setText(Prefs.extImeAction(this));
-        final EditText extraEt = new EditText(this);
-        extraEt.setHint("extra 键名");
-        extraEt.setText(Prefs.extImeExtra(this));
-        final EditText prefixEt = new EditText(this);
-        prefixEt.setHint("文字前缀（可空）");
-        prefixEt.setText(Prefs.extImePrefix(this));
+        final EditText cfgEt = new EditText(this);
+        cfgEt.setGravity(android.view.Gravity.TOP);
+        cfgEt.setMinLines(10);
+        cfgEt.setTextSize(12);
+        cfgEt.setHint("每行一条，| 分隔");
+        String saved = Prefs.extIntentCfg(this);
+        if (saved == null || saved.trim().length() == 0) {
+            // 兼容旧配置：把旧的 action/extra/前缀转成新格式
+            String action = Prefs.extImeAction(this);
+            String extra = Prefs.extImeExtra(this);
+            String prefix = Prefs.extImePrefix(this);
+            saved = "A|" + action + "\nE|s|" + extra + "|"
+                    + (prefix == null ? "" : prefix) + "%TEXT%";
+        }
+        cfgEt.setText(saved);
 
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(6);
-        box.setPadding(p, p, p, p);
-        box.addView(actionEt, lp(-1, -2, 0, 0, 0, 4));
-        box.addView(extraEt, lp(-1, -2, 0, 0, 0, 4));
-        box.addView(prefixEt, lp(-1, -2, 0, 0, 0, 4));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(cfgEt, new ScrollView.LayoutParams(-1, -2));
 
         new AlertDialog.Builder(this)
-                .setTitle("第三方输入广播协议")
-                .setMessage("发送值 = 前缀 + 文字。例：action=com.osfans.trime.Commit_tasker，extra=text，前缀=a → 发送 text=a1")
-                .setView(box)
+                .setTitle("第三方广播 Intent 配置")
+                .setMessage("格式（每行一条，| 分隔，%TEXT%=本次文字）：\n"
+                        + "A|action\nPKG|包名(可选)\nCAT|分类(可多行)\n"
+                        + "FLAG|十进制flags(可选)\nDATA|uri(可选)\nTYPE|mime(可选)\n"
+                        + "E|类型|key|值   （类型 s/i/l/b/f=字符串/整数/长整/布尔/浮点，可多行）\n"
+                        + "例：E|s|text|a%TEXT% → 发送 text=a1")
+                .setView(sv)
                 .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int w) {
-                        Prefs.setExtIme(MainActivity.this,
-                                actionEt.getText().toString().trim(),
-                                extraEt.getText().toString().trim(),
-                                prefixEt.getText().toString());
-                        toast("广播协议已保存");
+                        Prefs.setExtIntentCfg(MainActivity.this,
+                                cfgEt.getText().toString());
+                        toast("广播配置已保存");
+                    }
+                })
+                .setNeutralButton("恢复默认", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        Prefs.setExtIntentCfg(MainActivity.this, ExternalIme.DEFAULT_CFG);
+                        toast("已恢复默认（Trime）");
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -369,6 +387,29 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
         toast(opened ? "请开启「ht 服务端无障碍」" : "无法打开无障碍设置");
+    }
+
+    /**
+     * 直达本应用的「应用信息」详情页。
+     * 在这里开启「后台弹出界面 / 自启动 / 关联启动 / 无省电限制」，
+     * 否则 MIUI/HyperOS 等 ROM 会静默拦截从后台服务发起的「应用开」，导致命令无效。
+     */
+    private void openAppDetails() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            toast("请开启：后台弹出界面 / 自启动 / 关联启动 / 省电无限制");
+        } catch (Throwable t) {
+            // 低版本或定制 ROM 无该 action 时，回退到应用管理列表
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
+                toast("在列表中找到本 App 并开启后台弹窗/自启动");
+            } catch (Throwable t2) {
+                toast("无法打开应用设置：" + t2);
+            }
+        }
     }
 
     /** 复制运行日志到剪贴板（兼容 API 11+）。 */
