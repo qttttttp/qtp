@@ -258,9 +258,27 @@ public final class CommandDispatcher {
                 L.i("截图完成(screencap 本地进程): " + out.getName());
                 return "OK " + stamp;
             }
-            L.w("screencap 落盘失败: " + (r == null ? "" : r.trim()) + "，回退 MediaProjection");
+            L.w("screencap 落盘失败: " + (r == null ? "" : r.trim()) + "，回退无障碍/MediaProjection");
         } catch (Throwable t) {
-            L.w("screencap 落盘异常: " + t + "，回退 MediaProjection");
+            L.w("screencap 落盘异常: " + t + "，回退无障碍/MediaProjection");
+        }
+        // 【次选】无障碍截屏（API 30+）：免 MediaProjection 授权，服务重启后依然有效。
+        // 「每次都要重新点截屏授权」的正解就在这里——无障碍是系统级持久授权，
+        // 用户在设置里开一次，之后开机/服务重启都持续可用。
+        if (HtAccessibility.canShot()) {
+            byte[] a = HtAccessibility.screenshotPng(4000);
+            if (a != null && a.length > 64) {
+                try {
+                    java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
+                    fos.write(a);
+                    fos.flush();
+                    fos.close();
+                    L.i("截图完成(无障碍免授权): " + out.getName() + " " + a.length + " 字节");
+                    return "OK " + stamp;
+                } catch (Throwable t) {
+                    L.w("无障碍截图落盘失败: " + t);
+                }
+            }
         }
         // 【兜底】MediaProjection
         if (android.os.Build.VERSION.SDK_INT >= 21) {
@@ -305,13 +323,22 @@ public final class CommandDispatcher {
                 L.i("内存截图完成(screencap 本地进程): " + png.length + " 字节");
             } else {
                 L.w("screencap 通道无有效 PNG（" + (png == null ? "空/超时" : png.length + "字节")
-                        + "），回退 MediaProjection");
+                        + "），回退无障碍/MediaProjection");
             }
         } catch (Throwable t) {
-            L.w("screencap 通道异常: " + t + "，回退 MediaProjection");
+            L.w("screencap 通道异常: " + t + "，回退无障碍/MediaProjection");
         }
 
-        // 【兜底】MediaProjection：仅当 screencap 不可用且已授权时才尝试。
+        // 【次选】无障碍截屏（API 30+）：免 MediaProjection 授权，服务重启后依然有效。
+        if (img == null && HtAccessibility.canShot()) {
+            byte[] a = HtAccessibility.screenshotPng(3000);
+            if (a != null && a.length > 64) {
+                img = a;
+                L.i("内存截图完成(无障碍免授权): " + a.length + " 字节");
+            }
+        }
+
+        // 【兜底】MediaProjection：仅当 screencap / 无障碍都不可用且已授权时才尝试。
         if (img == null && android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
                 L.e("内存截图失败：screencap 不可用且未授权 MediaProjection（"

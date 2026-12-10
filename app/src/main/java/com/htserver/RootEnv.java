@@ -47,7 +47,11 @@ public final class RootEnv {
         a11y = ctx != null ? HtAccessibility.isEnabled(ctx) : a11yConnected;
         projection = CaptureManager.authorized();
 
-        L.i("能力: root=" + root + " a11y(系统勾选)=" + a11y + " a11y(已连接)=" + a11yConnected
+        L.i("能力: api=" + android.os.Build.VERSION.SDK_INT
+                + " root=" + root + " a11y(系统勾选)=" + a11y + " a11y(已连接)=" + a11yConnected
+                // a11y截图需 API 30+；此处只看系统是否支持（服务可能在本次启动后才连上，
+                // 实际截图时会实时判断 HtAccessibility.canShot()）
+                + " a11y截图(系统支持)=" + (android.os.Build.VERSION.SDK_INT >= 30)
                 + " projection=" + projection
                 + " keyevent=" + inputKeyevent + " tap=" + inputTap
                 + " swipe=" + inputSwipe + " text=" + inputText

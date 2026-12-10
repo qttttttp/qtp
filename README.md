@@ -291,3 +291,18 @@ ht-server-android/
   4. 屏幕尺寸获取改用 `screenMetrics()`：优先 `DisplayManager.getDisplay(DEFAULT_DISPLAY).getRealMetrics()`，比 Service context 下的 `WindowManager.getMetrics()` 更可靠，避免尺寸不匹配导致镜像异常。
 - **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10e ========`（仍是 `d`/`c` 即为旧 APK）。截图日志应出现 `丢弃空帧(第 1 帧…)` 后紧跟 `内存截图完成(MediaProjection): <几十万字节>`；字节数从 ~9.8KB 涨到几百 KB，即说明抓到的是真画面。
 
+## 无障碍免授权截图：解决「每次都要点授权」（2025-12-10f）
+
+- **现象**：服务每次重启，日志都是 `截屏授权状态（服务启动）: 未授权（请在本机 App 点「截屏授权」）`，必须重新点一次授权才能截图。
+- **为什么**：`MediaProjection` 的授权令牌（`resultCode` + `Intent`）是**进程内静态变量**，Android 不允许跨进程持久化；进程被系统回收（重装 APK、手动结束、内存回收）后必然丢失，系统侧的投屏会话也随之销毁。这不是代码 bug，是 MediaProjection 的架构限制——**每次进程重启都要重新授权**，无 root 时无法绕过。
+- **正解**：改用 **无障碍服务截屏**。`AccessibilityService.takeScreenshot()`（Android 11 / API 30+）由系统授予，用户只需在「设置 → 无障碍」里开启本服务**一次**，此后开机自启、服务重启都持续有效，完全不需要点截屏授权。
+  - `res/xml/accessibility_config.xml` 增加 `android:canTakeScreenshot="true"`；
+  - `HtAccessibility.screenshotPng()`：异步 `takeScreenshot` 转同步，`HardwareBuffer` → `Bitmap.wrapHardwareBuffer` → 拷贝成软件位图 → PNG；含 400ms 主动节流 + 频率限制重试一次；
+  - 截图优先级变为：**screencap（root/有权限）→ 无障碍截屏（API 30+ 且无障碍已连接）→ MediaProjection（已授权时）**。
+- **注意**：
+  1. 需 **Android 11 及以上**。Android 10 及以下没有该 API，只能继续用 MediaProjection（每次重启需重新授权），或 root + screencap。
+  2. 升级 APK 后，请到「设置 → 无障碍」把本服务**关闭再重新开启**，让系统重新读取 `canTakeScreenshot` 配置。
+  3. 无障碍截屏同样无法截取 `FLAG_SECURE` 界面（系统限制）。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10f ========`；能力行新增 `api=33`、`a11y截图(系统支持)=true`；截图日志出现 `内存截图完成(无障碍免授权): <字节数>`，且**不再出现「未授权截屏」**。
+
+

@@ -137,6 +137,114 @@ public class HtAccessibility extends AccessibilityService {
     }
 
     //------------------------------------------------------------------
+    // 截屏（API 30+，免 MediaProjection 授权）
+    //------------------------------------------------------------------
+
+    /** 截图压缩放在独立线程，避免阻塞系统回调线程（PNG 编码可能要几百毫秒）。 */
+    private static final java.util.concurrent.Executor SHOT_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private static volatile long lastShotMs = 0;
+
+    /**
+     * 无障碍截屏：**完全不需要 MediaProjection 授权**。
+     *
+     * 这是本项目的首选免授权截图方案：无障碍服务由用户在系统设置里开启一次，
+     * 此后开机自启、服务重启都持续有效；而 MediaProjection 的令牌是进程内静态变量，
+     * 进程被系统回收后必丢，导致「每次都要重新点截屏授权」。
+     *
+     * 限制：
+     *  - 需要 Android 11 (API 30) 及以上；
+     *  - 系统有调用频率限制（约每 300~500ms 一次），过于频繁会返回
+     *    ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT，这里会稍等重试一次；
+     *  - 同样无法截取带 FLAG_SECURE 的界面（系统级限制，任何非 root 方案都一样）。
+     *
+     * @param timeoutMs 等待回调的最长毫秒
+     * @return PNG 字节；不可用/失败返回 null
+     */
+    public static byte[] screenshotPng(int timeoutMs) {
+        if (Build.VERSION.SDK_INT < 30 || instance == null) return null;
+        long now = System.currentTimeMillis();
+        long gap = now - lastShotMs;
+        if (gap < 400) { // 主动节流，别硬撞系统间隔限制
+            try { Thread.sleep(400 - gap); } catch (InterruptedException ignored) {}
+        }
+        byte[] png = shotOnce(timeoutMs);
+        if (png == null) {
+            // 常见原因是频率限制（ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT = 3）
+            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+            png = shotOnce(timeoutMs);
+        }
+        if (png != null) lastShotMs = System.currentTimeMillis();
+        return png;
+    }
+
+    @android.annotation.TargetApi(30)
+    private static byte[] shotOnce(int timeoutMs) {
+        final HtAccessibility svc = instance;
+        if (svc == null) return null;
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final byte[][] out = {null};
+        final String[] err = {null};
+        try {
+            svc.takeScreenshot(
+                    android.view.Display.DEFAULT_DISPLAY,
+                    SHOT_EXEC,
+                    new AccessibilityService.TakeScreenshotCallback() {
+                        @Override
+                        public void onSuccess(AccessibilityService.ScreenshotResult result) {
+                            android.hardware.HardwareBuffer hb = null;
+                            try {
+                                hb = result.getHardwareBuffer();
+                                android.graphics.Bitmap hw =
+                                        android.graphics.Bitmap.wrapHardwareBuffer(hb, result.getColorSpace());
+                                if (hw == null) throw new IllegalStateException("wrapHardwareBuffer 返回 null");
+                                // 硬件位图不能直接 compress，先拷成软件位图
+                                android.graphics.Bitmap soft =
+                                        hw.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                                if (soft == null) throw new IllegalStateException("copy 到软件位图失败");
+                                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                                soft.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos);
+                                byte[] png = bos.toByteArray();
+                                if (png.length > 64) out[0] = png;
+                                soft.recycle();
+                                hw.recycle();
+                            } catch (Throwable t) {
+                                err[0] = String.valueOf(t);
+                            } finally {
+                                if (hb != null) {
+                                    try { hb.close(); } catch (Throwable ignored) {}
+                                }
+                                latch.countDown();
+                            }
+                        }
+
+                        @Override
+                        public void onFailure(int errorCode) {
+                            err[0] = "code=" + errorCode;
+                            latch.countDown();
+                        }
+                    });
+        } catch (Throwable t) {
+            L.w("无障碍截屏调用失败: " + t);
+            return null;
+        }
+        try {
+            latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        if (out[0] == null) {
+            L.w("无障碍截屏未返回画面（" + (err[0] == null ? "超时" : err[0]) + "）");
+        }
+        return out[0];
+    }
+
+    /** 无障碍截屏通道是否可用（用于能力检测展示）。 */
+    public static boolean canShot() {
+        return Build.VERSION.SDK_INT >= 30 && instance != null;
+    }
+
+    //------------------------------------------------------------------
     // 手势（API 24+）
     //------------------------------------------------------------------
     public boolean tap(float x, float y) {
