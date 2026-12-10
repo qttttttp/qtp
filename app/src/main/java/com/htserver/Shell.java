@@ -1,6 +1,8 @@
 package com.htserver;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.concurrent.TimeUnit;
 
@@ -56,6 +58,53 @@ public final class Shell {
             return sb.toString();
         } catch (Throwable t) {
             return "[执行失败] " + t;
+        }
+    }
+
+    /**
+     * 二进制执行：读取命令 stdout 的原始字节（供 screencap -p 内存截图用）。
+     * 与 exec() 不同：不经过 UTF-8 文本解码、不合并 stderr（否则会污染 PNG）。
+     * 自动识别并修复 screencap 经管道输出的 \r\n 污染（标准 PNG 签名只有 \n）。
+     * 返回 null 表示失败或超时。
+     */
+    public static synchronized byte[] execBytes(String cmd, long timeoutMs) {
+        boolean su = hasRoot();
+        String inner = su ? ("su -c " + shQuote(cmd)) : cmd;
+        String full = "/system/bin/sh -c " + shQuote(inner);
+        try {
+            Process p = Runtime.getRuntime().exec(full);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            InputStream is = p.getInputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            is.close();
+            boolean ended = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!ended) { p.destroy(); return null; }
+            byte[] raw = bos.toByteArray();
+            if (raw.length < 8) return null;
+            // PNG 签名: 89 50 4E 47 0D 0A 1A 0A
+            byte[] sig = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+            boolean okSig = true;
+            for (int i = 0; i < 8; i++) if (raw[i] != sig[i]) { okSig = false; break; }
+            if (!okSig) {
+                // 疑似 \r\n 污染：每个 0A 前多了一个 0D，去掉后重试
+                ByteArrayOutputStream fixed = new ByteArrayOutputStream();
+                for (int i = 0; i < raw.length; i++) {
+                    if (raw[i] == 0x0D && i + 1 < raw.length && raw[i + 1] == 0x0A) continue;
+                    fixed.write(raw[i]);
+                }
+                byte[] fb = fixed.toByteArray();
+                if (fb.length >= 8) {
+                    boolean ok2 = true;
+                    for (int i = 0; i < 8; i++) if (fb[i] != sig[i]) { ok2 = false; break; }
+                    if (ok2) raw = fb;
+                }
+            }
+            return raw;
+        } catch (Throwable t) {
+            L.e("execBytes 失败: " + t);
+            return null;
         }
     }
 

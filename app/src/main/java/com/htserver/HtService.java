@@ -65,7 +65,7 @@ public class HtService extends Service {
             cmdServer = null;
         }
         try {
-            imgServer = new ImageServer(imgPort, dispatcher.shotDir());
+            imgServer = new ImageServer(imgPort, dispatcher.shotDir(), dispatcher);
             imgServer.start();
         } catch (Exception e) {
             L.e("图片端口 " + imgPort + " 启动失败: " + e);

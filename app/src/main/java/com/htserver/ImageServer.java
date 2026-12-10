@@ -13,15 +13,37 @@ import java.util.Map;
 public final class ImageServer extends TinyHttpServer {
     private static final String PREFIX = "/file/Download/";
     private final File shotDir;
+    private final CommandDispatcher dispatcher;
 
-    public ImageServer(int port, File shotDir) {
+    public ImageServer(int port, File shotDir, CommandDispatcher dispatcher) {
         super(port);
         this.shotDir = shotDir;
+        this.dispatcher = dispatcher;
+    }
+
+    /** 兼容旧构造（无 dispatcher 时 /shot 返回 503，客户端可回退到文件方式）。 */
+    public ImageServer(int port, File shotDir) {
+        this(port, shotDir, null);
     }
 
     @Override
     protected Response handle(String method, String path,
                               Map<String, String> params, String body) {
+        // 一次请求直传：POST /shot?q=<0..100> → 内存截图 → 图片字节直接作为响应体（不落盘）
+        //   q=0 或省略：PNG（取点定帧，无损）；q=1..100：JPEG（高频预览，快且小）
+        if ("POST".equalsIgnoreCase(method) && "/shot".equals(path)) {
+            if (dispatcher == null) return Response.text(503, "no dispatcher");
+            int q = 0;
+            String qs = params.get("q");
+            if (qs != null) {
+                try { q = Integer.parseInt(qs.trim()); } catch (Exception ignored) {}
+                if (q < 0 || q > 100) q = 0;
+            }
+            byte[] img = dispatcher.screenshotBytes(q);
+            if (img == null || img.length < 64) return Response.text(500, "screenshot failed");
+            if (q > 0) return Response.raw(200, "image/jpeg", img);
+            return Response.png(200, img);
+        }
         if (!"GET".equalsIgnoreCase(method)) return Response.text(405, "GET only");
         if (!path.startsWith(PREFIX)) return Response.text(404, "Not found");
         String name = path.substring(PREFIX.length());

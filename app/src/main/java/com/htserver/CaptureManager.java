@@ -16,6 +16,7 @@ import android.os.HandlerThread;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
@@ -243,6 +244,98 @@ public final class CaptureManager {
         } catch (Throwable t) {
             L.e("截屏失败: " + t);
             return false;
+        }
+    }
+
+    /**
+     * 纯内存截屏：返回 PNG 字节，不落盘。供内存直传端点使用。
+     * 逻辑与 capture() 相同，只是把 Bitmap.compress 输出到 ByteArrayOutputStream。
+     * 失败返回 null。
+     */
+    public static byte[] captureBytes(Context ctx) {
+        return captureBytes(ctx, 0);
+    }
+
+    /** jpegQuality>0 时压缩为 JPEG（高频预览），=0 为 PNG（取点定帧）。 */
+    public static byte[] captureBytes(Context ctx, int jpegQuality) {
+        if (Build.VERSION.SDK_INT < 21) return null;
+        MediaProjection mp = ensureProjection(ctx);
+        if (mp == null) return null;
+        try {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            DisplayMetrics dm = new DisplayMetrics();
+            wm.getDefaultDisplay().getMetrics(dm);
+            int w = dm.widthPixels;
+            int h = dm.heightPixels;
+            int dpi = dm.densityDpi;
+
+            if (thread == null) {
+                thread = new HandlerThread("capture-mem");
+                thread.start();
+            }
+            Handler handler = new Handler(thread.getLooper());
+            ImageReader reader = ImageReader.newInstance(w, h,
+                    android.graphics.PixelFormat.RGBA_8888, 2);
+            final Object lock = new Object();
+            final boolean[] done = {false};
+            final byte[][] result = {null};
+
+            reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+                @Override
+                public void onImageAvailable(ImageReader ir) {
+                    Image img = null;
+                    try {
+                        img = ir.acquireLatestImage();
+                        if (img == null) return;
+                        Image.Plane[] planes = img.getPlanes();
+                        ByteBuffer buf = planes[0].getBuffer();
+                        int pixelStride = planes[0].getPixelStride();
+                        int rowStride = planes[0].getRowStride();
+                        int rowPadding = rowStride - pixelStride * w;
+                        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                                w + rowPadding / pixelStride, h,
+                                android.graphics.Bitmap.Config.ARGB_8888);
+                        bmp.copyPixelsFromBuffer(buf);
+                        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(
+                                bmp, 0, 0, w, h);
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        if (jpegQuality > 0) {
+                            out.compress(android.graphics.Bitmap.CompressFormat.JPEG, jpegQuality, bos);
+                        } else {
+                            out.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos);
+                        }
+                        result[0] = bos.toByteArray();
+                        out.recycle();
+                        bmp.recycle();
+                        done[0] = true;
+                        synchronized (lock) { lock.notifyAll(); }
+                    } catch (Throwable t) {
+                        L.e("内存截屏失败: " + t);
+                        done[0] = true;
+                        synchronized (lock) { lock.notifyAll(); }
+                    } finally {
+                        if (img != null) img.close();
+                    }
+                }
+            }, handler);
+
+            VirtualDisplay vd = mp.createVirtualDisplay("ht-capture-mem", w, h, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.getSurface(), null, handler);
+
+            synchronized (lock) {
+                long end = System.currentTimeMillis() + 5000;
+                while (!done[0] && System.currentTimeMillis() < end) {
+                    lock.wait(300);
+                }
+            }
+            vd.release();
+            reader.close();
+            stopAfterCapture(ctx);
+            return (result[0] != null && result[0].length > 64) ? result[0] : null;
+        } catch (Throwable t) {
+            L.e("内存截屏异常: " + t);
+            return null;
         }
     }
 

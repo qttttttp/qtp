@@ -132,7 +132,8 @@ E|b|force|true                        # 例：再附加一个布尔参数
 |---|---|
 | TCP 扫描探测 8765 端口 | 8765 监听，GET 也返回 200 |
 | `POST http://<ip>:8765/` body `k=<urlencode(命令)>` | `CmdServer` 解析 `k`，UTF-8，返回 200 + 文本 |
-| `GET http://<ip>:8888/file/Download/<stamp>.png` | `ImageServer` 从 `screenshots/` 返回 PNG |
+| `POST http://<ip>:8888/shot` （可选 `?q=<1..100>`） | **内存截图一次请求直传**：`ImageServer` 调 `dispatcher.screenshotBytes(q)` → root `screencap -p` 读 stdout / 无 root MediaProjection → 图片字节直接作响应体（q=0 或省略为 PNG；q>0 为 JPEG，高频预览用）。**不落盘** |
+| `GET http://<ip>:8888/file/Download/<stamp>.png` | 旧取文件方式：`ImageServer` 从 `screenshots/` 返回 PNG（客户端未升级时的回退通道） |
 
 命令对照（`~命令~参数`），每个命令先按引擎模式选 root/无障碍实现：
 

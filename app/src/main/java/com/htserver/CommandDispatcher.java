@@ -200,6 +200,62 @@ public final class CommandDispatcher {
         return "ERR: 系统版本过低且无 root，无法截图";
     }
 
+    /**
+     * 内存截图：直接返回 PNG 字节，全程不落盘。供一次请求直传端点使用。
+     * root 引擎用 screencap -p 读 stdout；无 root 用 MediaProjection 的 captureBytes。
+     * 失败返回 null。
+     */
+    public byte[] screenshotBytes() {
+        return screenshotBytes(0);
+    }
+
+    /**
+     * 内存截图：jpegQuality>0 时把结果转成 JPEG（高频预览用，体积小编码快）；
+     * =0 返回原始 PNG（取点定帧用，无损）。
+     */
+    public byte[] screenshotBytes(int jpegQuality) {
+        byte[] img = null;
+        if (useRoot() && env.canScreenshot()) {
+            byte[] png = Shell.execBytes("screencap -p", 8000);
+            if (png != null && png.length > 64) {
+                img = png;
+                L.i("内存截图完成(root): " + png.length + " 字节");
+            } else {
+                L.w("root screencap 内存截图失败，尝试无 root 引擎");
+            }
+        }
+        // 无 root：MediaProjection
+        if (img == null && android.os.Build.VERSION.SDK_INT >= 21) {
+            if (!CaptureManager.authorized()) {
+                L.e("内存截图失败：未授权截屏");
+            } else {
+                CaptureManager.restore(ctx);
+                img = CaptureManager.captureBytes(ctx, jpegQuality);
+                if (img != null && img.length > 64) {
+                    L.i("内存截图完成(MediaProjection): " + img.length + " 字节");
+                } else {
+                    img = null;
+                }
+            }
+        }
+        if (img == null) return null;
+        // root 路径拿到的是 PNG：按需转 JPEG
+        if (jpegQuality > 0 && img[0] == (byte) 0x89 && img[1] == 0x50) {
+            try {
+                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(img, 0, img.length);
+                if (bmp != null) {
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, jpegQuality, bos);
+                    bmp.recycle();
+                    if (bos.size() > 64) return bos.toByteArray();
+                }
+            } catch (Throwable t) {
+                L.w("PNG→JPEG 转换失败，回退 PNG: " + t);
+            }
+        }
+        return img;
+    }
+
     //------------------------------------------------------------------
     // 应用列表 / 打开 / 关闭
     //------------------------------------------------------------------

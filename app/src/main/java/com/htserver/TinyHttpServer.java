@@ -200,5 +200,10 @@ public abstract class TinyHttpServer {
         public static Response png(int status, byte[] b) {
             return new Response(status, "image/png", b == null ? new byte[0] : b);
         }
+
+        /** 任意二进制类型（如 image/jpeg）。 */
+        public static Response raw(int status, String contentType, byte[] b) {
+            return new Response(status, contentType, b == null ? new byte[0] : b);
+        }
     }
 }
