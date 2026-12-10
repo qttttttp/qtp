@@ -83,7 +83,7 @@ public final class CommandDispatcher {
         // 这些命令会改变电视画面：执行期间标记 visualChanging，完成后更新时间戳。
         // 截图请求据此等待画面稳定，避免截到点击前的旧画面。
         boolean visual = "点击".equals(name) || "滑动".equals(name) || "右击".equals(name)
-                || "输入".equals(name) || "应用开".equals(name) || "切换输入法".equals(name)
+                || "输入".equals(name) || "设输入".equals(name) || "应用开".equals(name) || "切换输入法".equals(name)
                 || "发剪贴".equals(name);
         if (visual) synchronized (visualLock) { visualChanging = true; }
         try {
@@ -92,6 +92,7 @@ public final class CommandDispatcher {
             if ("滑动".equals(name)) return doSwipe(arg);
             if ("右击".equals(name)) return doRightClick();
             if ("输入".equals(name)) return doInput(arg);
+            if ("设输入".equals(name)) return doSetInput(arg);
             if ("截屏".equals(name)) return doScreenshot(arg);
             if ("获取应用".equals(name)) return doListApps(arg);
             if ("应用开".equals(name)) return doOpenApp(arg);
@@ -240,6 +241,22 @@ public final class CommandDispatcher {
         return "ERR: 无可用文字输入引擎";
     }
 
+    /**
+     * ~设输入~文本：把焦点输入框的文字**整段替换**（实时同步输入用）。
+     *
+     * 无 root 时 KEYCODE_DEL(67) 注入会被系统拒绝，所以「删除字符」只能靠
+     * 无障碍 ACTION_SET_TEXT 整体重写；客户端每次发全文，天然无乱序问题。
+     */
+    private String doSetInput(String text) {
+        if (HtAccessibility.isReady()) return noRoot.setInputText(text);
+        if (useRoot() && env.inputText) {
+            // 无无障碍：只能追加（input text 无法替换），如实说明
+            String escaped = text.replace(" ", "%s").replace("'", "'\\''");
+            return ok(Shell.exec("input text '" + escaped + "'", 5000)) + "（仅追加，未替换）";
+        }
+        return "ERR: 整段替换输入框需要无障碍服务（设置里开启本应用的无障碍）";
+    }
+
     //------------------------------------------------------------------
     // 截图：root 用 screencap；无 root 用 MediaProjection
     //------------------------------------------------------------------
@@ -265,7 +282,9 @@ public final class CommandDispatcher {
         // 【次选】无障碍截屏（API 30+）：免 MediaProjection 授权，服务重启后依然有效。
         // 「每次都要重新点截屏授权」的正解就在这里——无障碍是系统级持久授权，
         // 用户在设置里开一次，之后开机/服务重启都持续可用。
+        boolean a11yTried = false;
         if (HtAccessibility.canShot()) {
+            a11yTried = true;
             byte[] a = HtAccessibility.screenshotPng(4000);
             if (a != null && a.length > 64) {
                 try {
@@ -283,7 +302,10 @@ public final class CommandDispatcher {
         // 【兜底】MediaProjection
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
-                return "ERR: 未授权截屏（" + CaptureManager.authReason() + "）";
+                return "ERR: 截图失败（screencap 无权限"
+                        + (a11yTried ? "、无障碍截图未返回画面" : "、本机不支持无障碍截屏")
+                        + "，且未授权截屏）。Android 11+ 只要在系统设置开启本应用的无障碍服务即可免授权截图；"
+                        + "否则请在本机 App 点「截屏授权」";
             }
             CaptureManager.restore(ctx);
             boolean ok = CaptureManager.captureWithRetry(ctx, out);
@@ -330,7 +352,9 @@ public final class CommandDispatcher {
         }
 
         // 【次选】无障碍截屏（API 30+）：免 MediaProjection 授权，服务重启后依然有效。
+        boolean a11yTried = false;
         if (img == null && HtAccessibility.canShot()) {
+            a11yTried = true;
             byte[] a = HtAccessibility.screenshotPng(3000);
             if (a != null && a.length > 64) {
                 img = a;
@@ -341,8 +365,9 @@ public final class CommandDispatcher {
         // 【兜底】MediaProjection：仅当 screencap / 无障碍都不可用且已授权时才尝试。
         if (img == null && android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
-                L.e("内存截图失败：screencap 不可用且未授权 MediaProjection（"
-                        + CaptureManager.authReason() + "）");
+                L.e("内存截图失败：screencap 无权限"
+                        + (a11yTried ? "、无障碍截图未返回画面（原因见上一行）" : "（本机不支持无障碍截屏）")
+                        + "，且未授权 MediaProjection（" + CaptureManager.authReason() + "）");
             } else {
                 CaptureManager.restore(ctx);
                 img = CaptureManager.captureBytesWithRetry(ctx, jpegQuality);

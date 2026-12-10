@@ -167,6 +167,24 @@ public final class NoRootExecutor {
     }
 
     /**
+     * 实时同步输入：把焦点输入框的文本**整段替换**为 text。
+     *
+     * 为什么要单独一条命令：无 root 下 KEYCODE_DEL(67) 属于系统级按键，注入会被系统拒绝，
+     * 「回删」根本删不掉字；而无障碍 ACTION_SET_TEXT 是整体替换语义，
+     * 新增/删除/中间插入都能一次处理，且天然不会出现「多请求并发导致字符错序」。
+     *
+     * 兼容：无障碍不可用时退化为追加通道（只能新增，删不掉），并返回明确提示。
+     */
+    public String setInputText(String text) {
+        String t = text == null ? "" : text;
+        if (HtAccessibility.isReady() && HtAccessibility.setTextExact(t)) {
+            return "OK(已同步输入框 " + t.length() + " 字)";
+        }
+        String r = sendByChannel(t, true);
+        return r + "（无障碍不可用，仅追加，删除无效）";
+    }
+
+    /**
      * 按「输入通道」配置把文本送出去（数字键与文字输入共用）。
      * channel: 0=仅内置输入法 1=仅第三方广播(Trime) 2=两者都发。
      * 无障碍追加始终作为补充通道尝试，但结果以广播/输入法是否发出为准。
@@ -347,13 +365,100 @@ public final class NoRootExecutor {
                 + "「后台弹出界面 / 自启动 / 关联启动」权限（主界面「权限设置」按钮可直达）。";
     }
 
+    /**
+     * 无 root 关闭应用。
+     *
+     * 核心思路（比「跳设置页点强行停止」体验好得多）：
+     *   killBackgroundProcesses 只对**后台**进程有效，前台应用会被系统直接忽略。
+     *   所以前台应用只需**先按 HOME 回桌面**让它退到后台，再结束进程即可——
+     *   不用跳系统「应用详情」页、不闪设置界面、也不需要无障碍去点按钮。
+     *
+     * 顺序：
+     *   1) 后台应用 → 直接 killBackgroundProcesses（静默，瞬间完成）
+     *   2) 前台应用 → HOME 回桌面 → 等它离开前台 → kill（必要时补一刀）
+     *   3) 仍关不掉（ROM 限制 / 应用有前台服务）→ 回退无障碍「强行停止」
+     */
     public String closeApp(String pkg) {
+        pkg = pkg == null ? "" : pkg.trim();
+        if (pkg.length() == 0) return "ERR: 应用关 需要包名";
+
+        boolean wasFg = pkg.equals(HtAccessibility.lastForegroundPkg());
+
+        // 1) 目标不在前台：直接结束后台进程（静默）
+        if (!wasFg) {
+            String e = killBg(pkg);
+            if (e == null) {
+                sleep(150);
+                // 前台缓存可能不准（刚重启服务还没收到窗口事件）：若它其实在前台，继续走 HOME 流程
+                if (!pkg.equals(HtAccessibility.lastForegroundPkg())) {
+                    return "OK(已结束后台进程 " + pkg + ")";
+                }
+                L.i("kill 后目标仍在前台，前台缓存不准，改走 HOME 流程: " + pkg);
+            } else {
+                L.w("killBackgroundProcesses 异常，尝试 HOME 流程: " + e);
+            }
+        }
+
+        // 2) 前台应用：先回桌面让它变后台，再结束进程
+        if (HtAccessibility.isReady() && HtAccessibility.goHome()) {
+            boolean left = waitLeaveForeground(pkg, 1600);
+            L.i("目标已离开前台=" + left + "，当前前台=" + HtAccessibility.lastForegroundPkg());
+            killBg(pkg);
+            // 部分 ROM 在切后台过渡期会忽略第一次 kill，隔一会补一刀
+            sleep(320);
+            killBg(pkg);
+            sleep(280);
+
+            String now = HtAccessibility.lastForegroundPkg();
+            if (!pkg.equals(now)) {
+                L.i("关闭成功（HOME + 结束后台进程）: " + pkg);
+                return "OK(已回桌面并结束 " + pkg + ")";
+            }
+            L.w("回桌面后目标仍在前台，回退无障碍「强行停止」: " + pkg);
+        } else {
+            L.w("HOME 不可用（无障碍未连接），回退无障碍「强行停止」");
+        }
+
+        // 3) 后备：无障碍「强行停止」（跳应用详情页点按钮，会短暂闪一下设置界面）
+        if (HtAccessibility.isReady()) {
+            L.i("改用无障碍「强行停止」关闭: " + pkg);
+            boolean stopped = HtAccessibility.forceStopBySettings(ctx, pkg);
+            if (stopped) {
+                return "OK(已强行停止 " + pkg + ")";
+            }
+            return "ERR: 已打开应用详情页但未点中「强行停止」（ROM 文案可能是「强制停止/结束运行」）。"
+                    + "请确认无障碍服务处于开启状态";
+        }
+        return "ERR: 关闭应用失败：前台应用需无障碍服务（HOME + 结束后台进程）";
+    }
+
+    /** 结束后台进程；返回 null 表示已发起，否则返回异常文本。 */
+    private String killBg(String pkg) {
         try {
-            ActivityManager am2 = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
-            am2.killBackgroundProcesses(pkg.trim());
-            return "OK(已结束后台进程 " + pkg + "，无 root 无法强制停止前台应用)";
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            am.killBackgroundProcesses(pkg);
+            L.i("killBackgroundProcesses 已请求: " + pkg);
+            return null;
         } catch (Throwable t) {
-            return "ERR: 关闭应用失败 " + t;
+            L.w("killBackgroundProcesses 失败: " + t);
+            return String.valueOf(t);
+        }
+    }
+
+    /** 等目标包名不再处于前台（HOME 按下后，系统需要几百毫秒切换）。 */
+    private static boolean waitLeaveForeground(String pkg, long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            if (!pkg.equals(HtAccessibility.lastForegroundPkg())) return true;
+            sleep(80);
+        }
+        return false;
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
         }
     }
 

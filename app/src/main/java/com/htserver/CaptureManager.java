@@ -136,61 +136,34 @@ public final class CaptureManager {
             forceStopProjection();
             resultCode = 0;
             resultData = null;
-            clearSavedToken(ctx);
             return;
         }
         // 换了新令牌：必须停掉旧投影（旧 token 已废），否则新 token 建不出来
         if (resultData != null && !sameIntent(resultData, data)) forceStopProjection();
         resultCode = code;
         resultData = data;
-        L.i("截屏授权成功（已保存令牌）");
-        saveToken(ctx);
+        L.i("截屏授权成功（令牌仅在本次进程内有效：Android 不允许跨进程持久化 Binder 凭据）");
     }
 
     //------------------------------------------------------------------
-    // 授权令牌持久化（Tasker 同款：只点一次，之后重启也能复用）
+    // 关于「只点一次授权」
     //
-    // resultData 里是 system_server 侧的 IMediaProjection binder 凭据，不是本进程对象，
-    // 序列化保存后新进程反序列化仍指向同一系统对象，因此无需重新弹授权框。
-    // 只有系统主动回收（锁屏/被抢占/撤销/Android 14 的复用限制）才失效，
-    // 那时自动清掉并提示重新授权一次。
+    // 曾经的实现尝试把 resultData 用 Parcel.marshall() 存进 SharedPreferences，
+    // 结果必然失败：
+    //   java.lang.RuntimeException: Tried to marshall a Parcel that contained Binder objects.
+    // 原因：resultData 的 extras 里装的是 system_server 侧的 IMediaProjection Binder 凭据，
+    // Parcel.marshall() 明确禁止序列化 Binder（这是 Android 的安全设计，不是我们的 bug）。
+    // 也就是说 MediaProjection 令牌**在原理上无法跨进程复用**，进程一死就必须重新授权。
+    //
+    // 因此「只点一次」的正确解法是**放弃 MediaProjection**，改用无障碍截屏：
+    // 无障碍授权来自系统「无障碍」开关，开一次长期有效（见 HtAccessibility.screenshotPng）。
+    // 截图优先级：screencap → 无障碍截屏(API30+) → MediaProjection。
+    // Android 11+ 设备上第二条通常就能一直用，完全不需要点截屏授权。
     //------------------------------------------------------------------
-    private static void saveToken(Context ctx) {
-        if (ctx == null || resultData == null || resultCode == 0) return;
-        try {
-            android.os.Parcel p = android.os.Parcel.obtain();
-            resultData.writeToParcel(p, 0);
-            byte[] bytes = p.marshall();
-            p.recycle();
-            String b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
-            Prefs.setMpToken(ctx, resultCode, b64);
-            L.i("截屏授权已持久化（下次启动免重新授权，令牌 " + bytes.length + " 字节）");
-        } catch (Throwable t) {
-            L.w("持久化截屏授权失败: " + t);
-        }
-    }
 
-    private static boolean loadToken(Context ctx) {
-        try {
-            String b64 = Prefs.mpToken(ctx);
-            int code = Prefs.mpTokenCode(ctx);
-            if (b64 == null || b64.length() == 0 || code == 0) return false;
-            byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP);
-            android.os.Parcel p = android.os.Parcel.obtain();
-            p.unmarshall(bytes, 0, bytes.length);
-            p.setDataPosition(0);
-            Intent it = Intent.CREATOR.createFromParcel(p);
-            p.recycle();
-            if (it == null) return false;
-            resultCode = code;
-            resultData = it;
-            return true;
-        } catch (Throwable t) {
-            L.w("读取持久化授权失败: " + t);
-            return false;
-        }
-    }
-
+    //------------------------------------------------------------------
+    // 清理旧版本残留的（永远无效的）持久化令牌数据
+    //------------------------------------------------------------------
     private static void clearSavedToken(Context ctx) {
         try { Prefs.clearMpToken(ctx); } catch (Throwable ignored) {}
     }
@@ -602,27 +575,20 @@ public final class CaptureManager {
         return r;
     }
 
-    /** 兼容旧调用：投影改为按需创建，此处不再主动建；仅打印授权状态诊断。 */
+    /**
+     * 服务启动时打印截屏通道状态诊断。
+     *
+     * 注意：这里**不再尝试恢复历史授权**——MediaProjection 的令牌含 Binder，
+     * Parcel.marshall() 会抛 "Tried to marshall a Parcel that contained Binder objects"，
+     * 原理上无法跨进程持久化。真正「只点一次」靠的是无障碍截屏（API 30+），
+     * 那条通道由系统「无障碍」开关授权，开机/重启持续有效。
+     */
     public static void restore(Context ctx) {
-        // 令牌持久化（Tasker 同款）：进程重启后先从本地恢复，能复用就不必再点授权。
-        if (!authorized()) {
-            if (loadToken(ctx)) {
-                L.i("发现已保存的截屏授权，尝试重建投影…");
-                MediaProjection mp = ensureProjection(ctx);
-                if (mp != null) {
-                    L.i("截屏授权恢复成功（本次启动无需重新点授权）");
-                } else if (tokenInvalid) {
-                    L.w("保存的授权已失效（系统已回收或系统版本复用限制），需重新点一次「截屏授权」");
-                    clearSavedToken(ctx);
-                    resultCode = 0;
-                    resultData = null;
-                    tokenInvalid = false;
-                } else {
-                    // 系统服务可能尚未就绪（开机自启场景），保留令牌，等首次截图时再试
-                    L.w("暂时无法建立投影（系统可能未就绪），已保留授权，首次截图时重试");
-                }
-            }
+        L.i("截屏授权状态（进程内）: " + authReason());
+        if (HtAccessibility.canShot()) {
+            L.i("截屏将优先走无障碍通道（免截屏授权，无需点「截屏授权」）");
+        } else if (!authorized()) {
+            L.i("本机不支持无障碍截屏（需 Android 11+），截图前需点一次「截屏授权」");
         }
-        L.i("截屏授权状态（服务启动）: " + authReason());
     }
 }

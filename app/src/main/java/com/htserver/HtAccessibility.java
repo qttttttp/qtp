@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Path;
 import android.os.Build;
 import android.os.Bundle;
@@ -291,9 +292,40 @@ public class HtAccessibility extends AccessibilityService {
         }
     }
 
+    /**
+     * 回到桌面（全局动作 HOME）。
+     * 用于「关闭前台应用」：先让它退到后台，killBackgroundProcesses 才会生效——
+     * 这样既不用跳系统设置页点「强行停止」，也不会闪一下设置界面。
+     */
+    public static boolean goHome() {
+        if (instance == null) return false;
+        try {
+            boolean ok = instance.performGlobalAction(GLOBAL_ACTION_HOME);
+            L.i("已按 HOME 回桌面: " + ok);
+            return ok;
+        } catch (Throwable t) {
+            L.e("HOME 失败: " + t);
+            return false;
+        }
+    }
+
     /** 文字输入：替换当前聚焦输入框的文本（API 21+）。 */
     public boolean inputText(String text) {
         return setText(text, false);
+    }
+
+    /**
+     * 整段替换焦点输入框的文本（静态入口，供「实时同步输入」使用）。
+     *
+     * ACTION_SET_TEXT 是**整体替换**语义，因此可以直接处理新增、删除、中间插入——
+     * 无 root 时这是唯一可靠的「删除字符」手段（KEYCODE_DEL=67 属于系统级按键，注入会被拒）。
+     *
+     * @return true=已写入；false=无障碍未连接/没有聚焦的可编辑输入框
+     */
+    public static boolean setTextExact(String text) {
+        HtAccessibility s = instance;
+        if (s == null) return false;
+        return s.setText(text == null ? "" : text, false);
     }
 
     /**
@@ -340,5 +372,119 @@ public class HtAccessibility extends AccessibilityService {
             if (r != null) return r;
         }
         return null;
+    }
+
+    //------------------------------------------------------------------
+    // 关闭应用（无 root 最彻底的方式）
+    //------------------------------------------------------------------
+
+    /**
+     * 通过系统「应用详情」页的「强行停止」按钮关闭应用。
+     *
+     * 为什么需要它：`ActivityManager.killBackgroundProcesses()` 只能结束**后台**进程，
+     * 对正在前台的电视应用无效；部分 ROM 上即使加了权限也不生效。
+     * 而设置页的「强行停止」是系统级操作，任何应用都能被它停掉。
+     *
+     * 代价：电视会短暂切到设置页（约 2~4 秒）再自动返回，无法避免。
+     *
+     * @return true=点到了「强行停止」（不一定 100% 已停，但通常生效）
+     */
+    public static boolean forceStopBySettings(Context ctx, String pkg) {
+        final HtAccessibility svc = instance;
+        if (svc == null || pkg == null || pkg.length() == 0) return false;
+        try {
+            Intent it = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            it.setData(android.net.Uri.parse("package:" + pkg));
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            ctx.startActivity(it);
+            L.i("已打开应用详情页，准备强行停止: " + pkg);
+        } catch (Throwable t) {
+            L.e("打开应用详情页失败: " + t);
+            return false;
+        }
+
+        // 等页面渲染并找按钮（最多 4 秒；电视上设置页加载偏慢）
+        AccessibilityNodeInfo btn = null;
+        long end = System.currentTimeMillis() + 4000;
+        while (System.currentTimeMillis() < end) {
+            btn = findByTexts(svc.getRootInActiveWindow(),
+                    "强行停止", "强制停止", "强制关闭", "结束运行", "Force stop", "FORCE STOP");
+            if (btn != null) break;
+            try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+        }
+        if (btn == null) {
+            L.w("应用详情页未找到「强行停止」按钮（ROM 文案不同或页面未加载完）");
+            return false;
+        }
+        // 按钮置灰 = 应用本来就没在运行，等同于已关闭
+        try {
+            if (!btn.isEnabled()) {
+                L.i("「强行停止」按钮不可用，说明该应用已处于停止状态");
+                try { btn.recycle(); } catch (Throwable ignored) {}
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        boolean clicked = clickNode(btn);
+        try { btn.recycle(); } catch (Throwable ignored) {}
+        L.i("已点击「强行停止」: " + clicked);
+
+        // 二次确认对话框（"要强行停止此应用吗？"）
+        try { Thread.sleep(600); } catch (InterruptedException ignored) {}
+        AccessibilityNodeInfo okBtn = findByTexts(svc.getRootInActiveWindow(),
+                "确定", "确认", "是", "OK", "好的");
+        if (okBtn != null) {
+            boolean c2 = clickNode(okBtn);
+            try { okBtn.recycle(); } catch (Throwable ignored) {}
+            L.i("已确认强行停止: " + c2);
+        } else {
+            L.w("未找到确认按钮（部分 ROM 点击即生效，无二次确认）");
+        }
+        try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+        // 退回原来的界面
+        try { svc.performGlobalAction(GLOBAL_ACTION_BACK); } catch (Throwable ignored) {}
+        return clicked;
+    }
+
+    /** 点击节点；自身不可点击时向上找可点击的父节点（按钮文字常在 TextView 上）。 */
+    private static boolean clickNode(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo cur = node;
+        for (int i = 0; i < 6 && cur != null; i++) {
+            try {
+                if (cur.isClickable()) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            } catch (Throwable ignored) {}
+            try { cur = cur.getParent(); } catch (Throwable t) { break; }
+        }
+        return false;
+    }
+
+    /** 按多个候选文案查找节点（兼容不同厂商的翻译）。 */
+    private static AccessibilityNodeInfo findByTexts(AccessibilityNodeInfo root, String... texts) {
+        if (root == null) return null;
+        for (String t : texts) {
+            java.util.List<AccessibilityNodeInfo> list;
+            try {
+                list = root.findAccessibilityNodeInfosByText(t);
+            } catch (Throwable e) {
+                list = null;
+            }
+            if (list == null || list.isEmpty()) continue;
+            for (AccessibilityNodeInfo n : list) {
+                if (n == null) continue;
+                try {
+                    if (n.isClickable() || hasClickableParent(n)) return n;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasClickableParent(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo p;
+        try { p = n.getParent(); } catch (Throwable t) { return false; }
+        for (int i = 0; i < 5 && p != null; i++) {
+            try { if (p.isClickable()) return true; } catch (Throwable ignored) {}
+            try { p = p.getParent(); } catch (Throwable t) { return false; }
+        }
+        return false;
     }
 }

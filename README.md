@@ -144,10 +144,11 @@ E|b|force|true                        # 例：再附加一个布尔参数
 | `~滑动~x1 y1 x2 y2 200` | `input swipe` / `sendevent` | `dispatchGesture` 滑动 |
 | `~右击~` | 上次坐标长按 | `dispatchGesture` 长按 |
 | `~输入~文本` | `input text` / ADBKeyboard（中文） | 无障碍 `ACTION_SET_TEXT` 写入焦点输入框（支持中文） |
+| `~设输入~文本`（2025-12-10l 新增） | `input text`（仅追加） | 无障碍 `ACTION_SET_TEXT` 把焦点输入框**整段替换**为文本。客户端「实时同步输入」用它：一次一条命令，新增/删除/中间编辑都正确，且无多请求乱序问题（无 root 下 `KEYCODE_DEL` 注入会被拒，回删不可用，这是唯一可靠的删除手段） |
 | `~截屏~<stamp>` | `screencap -p` | MediaProjection 截屏（需一次授权） |
 | `~获取应用~[参数]`（参数见上节：空/系统/全部/名称关键字） | `PackageManager`（无需 root，带名称，按名称排序） | `PackageManager.getInstalledPackages` |
 | `~应用开~<包名>`（也支持 `包名/Activity`） | `monkey` / `am start` | 无障碍服务上下文 `startActivity` 优先，回退应用上下文，并用前台窗口事件验证真实结果 |
-| `~应用关~<包名>` | `am force-stop` | `killBackgroundProcesses`（无 root 无法强停前台应用） |
+| `~应用关~<包名>` | `am force-stop` | 后台直接 kill；前台先按 HOME 回桌面再 kill（关不掉才回退无障碍强停） |
 | `~切换输入法~<序号>` | `ime list -s` + `ime set` | 打开输入法设置让用户选（无 root 无法静默切换） |
 
 普通命令响应体客户端只做一行显示；应用列表必须保留换行。
@@ -269,7 +270,7 @@ ht-server-android/
 - **移除授权死循环**（`CaptureManager.java`）：旧版截图失败会执行 `resultData=null; resultCode=0` 清令牌 → 界面立刻显示「✗点授权」→ 用户重新授权 → 仍是同一个取不到帧的 MediaProjection → 又失败又清令牌。现在失败**只停投影、不清令牌**，并靠 screencap 兜底，不再反复要求授权。
 - **截屏按钮状态**（`MainActivity.java`）：screencap 可用时按钮显示「截屏 ✓免授权」，无需再点截屏授权。
 - **收剪贴板前台读**（`MainActivity.java` / `CommandDispatcher.java`）：旧版用 Service context 读系统剪贴板，Android 10+ 判为后台读取而拒绝，导致「App 在前台、剪贴板有内容却读为空」。现优先用 MainActivity 的 Activity context（有窗口焦点时读不受限）+ 多级回退（service 读→发剪贴缓存），并在日志记录每一步（是否有焦点/是否有 clip/来源）。
-- **构建标记自检**：启动日志第一行打印 `======== ht服务端构建 2025-12-10h ========`。**若日志里没有这一行，说明装的是旧 APK，本页所有修复均未生效**——必须重新构建并安装才有用。
+- **构建标记自检**：启动日志第一行打印 `======== ht服务端构建 2025-12-10l ========`。**若日志里没有这一行，说明装的是旧 APK，本页所有修复均未生效**——必须重新构建并安装才有用。
 
 ## 截屏 Handler 崩溃修复（2025-12-10d）
 
@@ -305,7 +306,7 @@ ht-server-android/
   3. 无障碍截屏同样无法截取 `FLAG_SECURE` 界面（系统限制）。
 - **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10f ========`；能力行新增 `api=33`、`a11y截图(系统支持)=true`；截图日志出现 `内存截图完成(无障碍免授权): <字节数>`，且**不再出现「未授权截屏」**。
 
-## 授权令牌持久化：像 Tasker 一样只点一次（2025-12-10g）
+## 授权令牌持久化：像 Tasker 一样只点一次（2025-12-10g）→ 已废弃（2025-12-10k）
 
 - **参考做法**：Tasker 的「共享屏幕截图」只需授权一次，之后一直可用。它并不是绕过了系统限制，而是**把授权结果存了下来**——`resultData` 里封装的是 system_server 侧的 `IMediaProjection` binder 凭据，不属于本进程对象，序列化保存后新进程反序列化仍指向同一个系统对象。
 - **实现**（`CaptureManager.java` + `Prefs.java`）：
@@ -318,7 +319,25 @@ ht-server-android/
   1. **卸载重装**会清除 SharedPreferences，需重新点一次（覆盖安装不影响）；
   2. **Android 14+** 收紧了规则（同一 Intent 只能 `getMediaProjection` 一次），复用可能抛 `SecurityException`，此时自动回退到重新授权或无障碍截屏；
   3. 系统主动撤销（锁屏、被其他投屏抢占、设置里撤销）仍会失效，需重新点一次。
-- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10h ========`，并出现 `截屏授权已持久化（下次启动免重新授权，令牌 XXX 字节）`；下次重启后出现 `截屏授权恢复成功（本次启动无需重新点授权）`。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10l ========`，并出现 `截屏授权已持久化（下次启动免重新授权，令牌 XXX 字节）`；下次重启后出现 `截屏授权恢复成功（本次启动无需重新点授权）`。
+
+### ⚠️ 2025-12-10k 更正：该方案在原理上不可行，已移除
+
+上面第 3 点的做法在真机上必然失败，实测日志：
+
+```
+W 持久化截屏授权失败: java.lang.RuntimeException: Tried to marshall a Parcel that contained Binder objects.
+```
+
+`resultData` 的 extras 里装的就是 `IMediaProjection` 的 **Binder 凭据**，而 `Parcel.marshall()` **明令禁止序列化 Binder**（Android 安全设计，防止授权凭据被随意复制/跨进程转发）。所以 MediaProjection 令牌**根本无法跨进程持久化**，进程一死就只能重新授权——这一点没有 API 可以绕过。
+
+**「只点一次」的正确解法是无障碍截屏**（Android 11+，本项目已实现并位于截图链第 2 位）：
+
+- 无障碍授权来自系统「无障碍」开关，**开一次长期有效**，开机自启、服务重启、进程回收都不影响；
+- 截图顺序：`screencap` → **无障碍截屏(API 30+)** → MediaProjection；
+- 因此 Android 11+ 设备上**根本不需要点「截屏授权」**，MediaProjection 只是老设备兜底。
+
+本次同步移除了 `saveToken()` / `loadToken()` / `setMpToken()` 等全部无效代码，只保留 `clearMpToken()` 用于清理旧版本写入的垃圾数据；启动日志会明确提示 `截屏将优先走无障碍通道（免截屏授权，无需点「截屏授权」）`。
 
 ## 悬浮窗读剪贴板 + 前台读的致命 bug 修复（2025-12-10h）
 
@@ -357,8 +376,81 @@ Android 10 (API 29) 起，剪贴板只允许**前台且拥有窗口焦点**的�
 
 **开启方法**：电视「设置 → 应用 → ht服务端 → 权限 → 显示在其他应用上层 / 悬浮窗」允许。部分电视 ROM 隐藏了该权限项，若找不到则此通道不可用，会回退到 Activity 前台读。
 
-- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10h ========`；收剪贴时出现 `悬浮窗前台读剪贴板成功: N 字符（焦点=true）`。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10l ========`；收剪贴时出现 `悬浮窗前台读剪贴板成功: N 字符（焦点=true）`。
+
+## 关闭应用失败修复：补权限 + 无障碍「强行停止」（2025-12-10i）
+
+- **现象**：`~应用关~com.fongmi.android.tv` 返回
+  `ERR: 关闭应用失败 java.lang.SecurityException: Permission Denial: killBackgroundProcesses()`。
+- **根因**：清单里**没有声明 `KILL_BACKGROUND_PROCESSES`**，调用 `ActivityManager.killBackgroundProcesses()` 直接抛 `SecurityException`。
+- **第二个限制**：即使补上权限，`killBackgroundProcesses()` 也**只能结束后台进程**，对正在前台的电视应用完全无效（系统会忽略）。而电视上正在看的播放器恰恰就是前台应用。
+- **修复**（`NoRootExecutor.closeApp()`）：
+  1. 清单补 `KILL_BACKGROUND_PROCESSES`（normal 权限，安装即授予）；
+  2. 先用 `killBackgroundProcesses` 静默结束后台进程（无感、快）；
+  3. **前台应用 → 先按 HOME 回桌面，再结束进程**（见下节，`2025-12-10j` 起为默认路径）；
+  4. 上述都关不掉时，才回退**无障碍「强行停止」**：打开 `Settings.ACTION_APPLICATION_DETAILS_SETTINGS`
+     → 轮询查找「强行停止 / 强制停止 / 强制关闭 / 结束运行 / Force stop」按钮 → `ACTION_CLICK` →
+     在二次确认框点「确定」→ `GLOBAL_ACTION_BACK` 返回原界面。
+- **兼容**：按钮文字按多语言/多厂商文案匹配；按钮置灰（应用本来就未运行）视为已关闭。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10l ========`；关闭前台应用时日志出现
+  `已按 HOME 回桌面` → `目标已离开前台=true` → `关闭成功（HOME + 结束后台进程）: <包名>`。
+
+## 关闭前台应用改为「先回桌面再结束进程」（2025-12-10j）
+
+- **背景**：上一版前台应用走无障碍「强行停止」，需要跳系统「应用详情」页点按钮，电视会闪一下设置界面，
+  再自动返回，体验较差。
+- **新思路**：`killBackgroundProcesses()` 只是**对前台应用无效**，并不是关不掉。那就**先按 HOME 让它退到后台**，
+  再结束它的后台进程——全程不离开桌面，无设置页闪烁。
+- **流程**（`NoRootExecutor.closeApp()` + `HtAccessibility.goHome()`）：
+  1. 后台应用 → 直接 `killBackgroundProcesses`，静默返回，**不会按 HOME 打扰当前画面**；
+  2. 前台应用 → `GLOBAL_ACTION_HOME` 回桌面 → 轮询等它真的离开前台（最多 1.6s）→
+     `killBackgroundProcesses`，隔 320ms 再补一刀（部分 ROM 在切后台过渡期会忽略首次调用）；
+  3. 仍判定目标在前台（应用有守护服务/被桌面拉起）→ 才回退无障碍「强行停止」。
+- **附带修正**：旧逻辑完全依赖 `lastForegroundPkg` 缓存判断前台，服务刚启动还没收到窗口事件时会误判。
+  现在即使缓存说「不在前台」，`kill` 后仍会复查一次前台包名，发现其实是前台就自动转入 HOME 流程。
+- **代价**：前台应用会被切回桌面（这正是预期行为），比跳设置页快很多，也不会遮住画面。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10l ========`；关闭正在播放的应用时出现
+  `已按 HOME 回桌面: true` → `目标已离开前台=true，当前前台=<桌面包名>` → `关闭成功（HOME + 结束后台进程）: <包名>`，
+  且返回 `OK(已回桌面并结束 <包名>)`。
+
+## 悬浮窗读剪贴板崩溃修复：窗口操作必须在主线程（2025-12-10k）
+
+- **现象**：
+  ```
+  W 悬浮窗读剪贴板失败: java.lang.RuntimeException: Can't create handler inside thread
+    Thread[pool-6-thread-1,5,main] that has not called Looper.prepare()
+  E 收剪贴失败：前台读/悬浮窗读/系统读/缓存均为空。App在前台=true 焦点=false 悬浮窗权限=true
+  ```
+- **根因**：`WindowManager.addView()` 内部会创建 `ViewRootImpl`，它**要求当前线程有 Looper**。收剪贴命令来自 HTTP 线程池线程（`pool-N-thread-M`，无 Looper），直接在它上面 `addView` 必然抛异常。与之前 MediaProjection `registerCallback(cb, null)` 是同一类坑。
+- **修复**（`ClipboardOverlay.java`）：
+  1. 整段窗口操作（`new View` → `addView` → 轮询焦点 → 读剪贴板 → `removeView`）全部 `post` 到**主线程**；
+  2. 调用线程（HTTP 线程）用 `CountDownLatch` 阻塞等待结果，最多等 `waitMs + 2000`；
+  3. 主线程里**用 `postDelayed` 递归轮询** `hasWindowFocus()`（每 25ms），绝不在主线程 `Thread.sleep`；
+  4. 拿到焦点后读剪贴板；若读到空且已有焦点，间隔 100ms 补试最多 2 次（部分 ROM 前台状态更新滞后），期间窗口不移除；
+  5. 结束（成功/失败/超时）一律 `removeView` 把焦点还给电视，`finally` 保证 `countDown` 不卡死调用线程。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10l ========`；收剪贴时依次出现
+  `悬浮窗已添加，等待获取窗口焦点（最多 350ms）…` → `悬浮窗前台读剪贴板成功: N 字符（焦点=true）`，
+  不再出现 `Can't create handler`。
 
 
 
 
+
+
+## 新增 `~设输入~`：整段替换焦点输入框（2025-12-10l）
+
+客户端「输入」按钮已改为**实时同步**：边打字边在电视输入框显示。原本想用「增量追加 + 回删」实现，但实测行不通：
+
+```
+~按键~67 -> ERR: 按键码 67 属于系统级按键，无 root 无法注入
+```
+
+无 root 下 `KEYCODE_DEL(67)` 被系统拒绝，**回删根本删不掉字**。而无障碍的 `ACTION_SET_TEXT` 是**整体替换**语义，于是改用一条新命令：
+
+- `~设输入~<全文>` → `NoRootExecutor.setInputText()` → `HtAccessibility.setTextExact()` → `ACTION_SET_TEXT`
+- 客户端每次改动只发一条命令（全文），新增/删除/中间插入全部正确，且不存在「多个请求并发导致字符错序」的问题；
+- 输入法组词中（拼音未上屏）客户端不同步，避免把拼音字母打到电视；
+- 无障碍未开启时退化为追加通道，并返回明确提示 `（无障碍不可用，仅追加，删除无效）`。
+
+**验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10l ========`。点客户端「输入」，打字时服务端日志应连续出现
+`I POST k=~设输入~<文本> -> OK(已同步输入框 N 字)`，电视输入框内容与手机输入框保持一致。
