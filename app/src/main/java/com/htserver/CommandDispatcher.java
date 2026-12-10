@@ -248,16 +248,21 @@ public final class CommandDispatcher {
         if (stamp.length() == 0) stamp = String.valueOf(System.currentTimeMillis());
         File out = new File(shotDir, stamp + ".png");
 
-        if (useRoot() && env.canScreenshot()) {
+        // 【首选】screencap -p 落盘：不依赖 root/投影令牌。无 root 时用普通 sh 执行。
+        // 注意：无 root 时 screencap 写文件到 app 私有目录通常可行（目录属主是 app）；
+        // 若失败则下面回退 MediaProjection。
+        try {
             String cmd = "screencap -p '" + out.getAbsolutePath() + "'";
             String r = Shell.exec(cmd, 8000);
             if (out.exists() && out.length() > 64) {
-                L.i("截图完成(root): " + out.getName());
+                L.i("截图完成(screencap 本地进程): " + out.getName());
                 return "OK " + stamp;
             }
-            return "ERR: screencap 截图失败 " + (r == null ? "" : r.trim());
+            L.w("screencap 落盘失败: " + (r == null ? "" : r.trim()) + "，回退 MediaProjection");
+        } catch (Throwable t) {
+            L.w("screencap 落盘异常: " + t + "，回退 MediaProjection");
         }
-        // 无 root：MediaProjection
+        // 【兜底】MediaProjection
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
                 return "ERR: 未授权截屏（" + CaptureManager.authReason() + "）";
@@ -287,27 +292,37 @@ public final class CommandDispatcher {
         // 等电视画面稳定再截，避免取点点击后截到旧画面（只在紧邻变更时等待）
         settleBeforeShot();
         byte[] img = null;
-        if (useRoot() && env.canScreenshot()) {
+
+        // 【首选】screencap -p：本地 fork 一个进程截取 framebuffer，不依赖 MediaProjection 令牌。
+        // 关键认知：screencap 通常【不需要 root】——很多电视/盒子即使 App 无 root，
+        // adb shell screencap 也能成功（用户已验证）。旧版把 screencap 绑在 useRoot()&&canScreenshot()
+        // 上（两者都要求 root），导致无 root 设备直接跳过它、硬走取不到帧的 MediaProjection。
+        // 这里无条件先试：execBytes 内部已处理有/无 root（无 root 用普通 sh）。
+        try {
             byte[] png = Shell.execBytes("screencap -p", 8000);
-            if (png != null && png.length > 64) {
+            if (png != null && png.length > 64 && png[0] == (byte) 0x89 && png[1] == 0x50) {
                 img = png;
-                L.i("内存截图完成(root): " + png.length + " 字节");
+                L.i("内存截图完成(screencap 本地进程): " + png.length + " 字节");
             } else {
-                L.w("root screencap 内存截图失败，尝试无 root 引擎");
+                L.w("screencap 通道无有效 PNG（" + (png == null ? "空/超时" : png.length + "字节")
+                        + "），回退 MediaProjection");
             }
+        } catch (Throwable t) {
+            L.w("screencap 通道异常: " + t + "，回退 MediaProjection");
         }
-        // 无 root：MediaProjection
+
+        // 【兜底】MediaProjection：仅当 screencap 不可用且已授权时才尝试。
         if (img == null && android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
-                L.e("内存截图失败：未授权截屏（" + CaptureManager.authReason() + "）");
+                L.e("内存截图失败：screencap 不可用且未授权 MediaProjection（"
+                        + CaptureManager.authReason() + "）");
             } else {
                 CaptureManager.restore(ctx);
                 img = CaptureManager.captureBytesWithRetry(ctx, jpegQuality);
                 if (img != null && img.length > 64) {
                     L.i("内存截图完成(MediaProjection): " + img.length + " 字节");
                 } else {
-                    // 带重试仍失败：给出明确诊断，便于客户端提示重新授权
-                    L.e("MediaProjection 截图失败（已自愈重试一次）：请在电视端 App 重新点「截屏授权」");
+                    L.e("MediaProjection 也取不到帧：请在电视端 App 点「截屏授权」后重试");
                     img = null;
                 }
             }
@@ -451,28 +466,49 @@ public final class CommandDispatcher {
 
     private String doGetClip() {
         String text = null;
-        // 先尝试读系统剪贴板（Android 10+ 后台服务常被拒，失败则回退缓存）
+        String src = "";
+
+        // 【首选】MainActivity 前台读：Activity 有窗口焦点时用 Activity context 读系统剪贴板，
+        // 不受 Android 10+ 后台读剪贴板限制。这才是「App 在前台、剪贴板有内容」场景的正确通道。
         try {
-            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip()) {
-                ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
-                if (item != null) {
-                    CharSequence cs = item.coerceToText(ctx);
-                    if (cs != null) text = cs.toString();
-                }
-            }
+            text = MainActivity.readClipForeground();
+            if (text != null && text.length() > 0) src = "前台Activity";
+            else text = null;
         } catch (Throwable t) {
-            L.w("后台读系统剪贴板受限: " + t + " → 回退发剪贴缓存");
+            L.w("前台读剪贴板调用异常: " + t);
         }
-        String src = "系统剪贴板";
-        if (text == null || text.length() == 0) {
-            // 回退：用「发剪贴」时缓存的文本，保证发过的内容能收回
+
+        // 【次选】Service context 直接读（旧逻辑，部分低版本/默认输入法场景可用）
+        if (text == null) {
+            try {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip()) {
+                    ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
+                    if (item != null) {
+                        CharSequence cs = item.coerceToText(ctx);
+                        if (cs != null && cs.toString().length() > 0) {
+                            text = cs.toString();
+                            src = "系统剪贴板(service)";
+                            L.i("收剪贴：service context 读到 " + text.length() + " 字");
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                L.w("service 读剪贴板受限: " + t);
+            }
+        }
+
+        // 【兜底】发剪贴时缓存的文本
+        if (text == null && lastClipText != null && lastClipText.length() > 0) {
             text = lastClipText;
             src = "发剪贴缓存";
         }
+
         if (text == null || text.length() == 0) {
-            // 都没有：明确告知用户原因，而不是返回空让客户端误判
-            return "ERR: 电视剪贴板为空，且后台读系统剪贴板受限。请先用「发剪贴」发送文本，或将 ht 服务端设为默认输入法后重试";
+            // 都没有：给出明确诊断，含具体原因
+            L.e("收剪贴失败：前台读/系统读/缓存均为空。App在前台=" + (MainActivity.instance != null)
+                    + " 焦点=" + (MainActivity.instance != null && MainActivity.instance.hasWindowFocus()));
+            return "ERR: 未读到剪贴板（App需真正处于前台并有焦点，或把 ht 设为默认输入法）。若刚复制，请切回电视App再点收剪贴";
         }
         byte[] bytes;
         try {

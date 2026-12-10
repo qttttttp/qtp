@@ -145,12 +145,12 @@ public final class CaptureManager {
                 L.i("已创建屏幕投影（会话保活，通知常驻）");
             }
         } catch (Throwable t) {
-            L.e("创建投影失败: " + t + "（令牌可能已失效，请重新点「截屏授权」）");
+            L.e("创建投影失败: " + t + "（保留令牌，截图会回退 screencap 通道，无需重新授权）");
             projection = null;
-            // 旧令牌已无法重建投影：主动清空令牌，使 authorized() 与通知状态一致。
-            // 否则会出现「通知残留 + 反复用死令牌截图失败」的矛盾状态。
-            resultCode = 0;
-            resultData = null;
+            // 关键：不清令牌。令牌是进程内静态变量，清掉后界面会立刻显示「✗点授权」，
+            // 但重新授权仍是同一个 MediaProjection 通道——若它在电视上本就取不到帧，
+            // 就会陷入「授权→失败→清令牌→再授权」的死循环。截图兜底已改走 screencap，
+            // 不依赖投影，故这里保留令牌即可。
         }
         return projection;
     }
@@ -387,9 +387,9 @@ public final class CaptureManager {
         ok = capture(ctx, outFile);
         if (!ok) {
             forceStopProjection();
-            resultCode = 0;
-            resultData = null;
-            L.e("落盘截图重试仍失败：已清空失效授权，请重新点「截屏授权」");
+            // 不再清空令牌：清令牌会让界面显示「✗点授权」，制造反复授权的假象。
+            // MediaProjection 取不到帧是引擎问题，不是授权问题，重新授权也无用。
+            L.e("落盘截图重试仍失败：MediaProjection 在此设备取不到帧，请确认截图引擎已优先走 screencap");
         }
         return ok;
     }
@@ -411,11 +411,10 @@ public final class CaptureManager {
         if (r != null && r.length > 64) {
             L.i("内存截图重试成功（自愈）: " + r.length + " 字节");
         } else {
-            // 再失败：active 投影已不可用，主动清空令牌引用，提示界面需重新授权
+            // 再失败：只停投影，不清令牌。清令牌会让界面显示「✗点授权」误导用户反复授权，
+            // 但真正的问题是 MediaProjection 在此电视取不到帧，重新授权也解决不了。
             forceStopProjection();
-            resultCode = 0;
-            resultData = null;
-            L.e("内存截图重试仍失败：已清空失效授权，请在本机 App 重新点「截屏授权」");
+            L.e("内存截图重试仍失败：MediaProjection 取不到帧（非授权问题），应由 screencap 通道兜底");
         }
         return r;
     }

@@ -262,3 +262,11 @@ ht-server-android/
 
 - **授权状态一致化**（`CaptureManager.java` / `MainActivity.java`）：截屏授权令牌是进程内静态变量，服务 `START_STICKY` 被系统杀掉重启后必丢失，但系统投屏通知可能残留，导致「通知在、之前提示成功、日志却说未授权」。现增加 `authReason()` 诊断区分「从未授权/重启丢失/已撤销」；用失效令牌重建投影失败时主动清令牌；界面「截屏✓」改为实时读取真实授权状态，不再用启动缓存。仍显示通知只是「会话保活」模式的系统行为（无法隐藏），如需通知消失可在界面切到「截完即停」模式。
 - **收剪贴板不再为空**（`CommandDispatcher.java`）：Android 10+ 后台服务读系统剪贴板常被拒绝。现「发剪贴」时把文本缓存到服务端，「收剪贴」优先读系统剪贴板、读不到自动回退缓存，保证发过的内容能收回；确实都为空时返回明确引导，客户端（main.lua）也会显示服务端详细提示而非笼统「为空」。
+
+## 截图优先通道 + 授权死循环 + 剪贴板前台读（2025-12-10c）
+
+- **截图优先 screencap**（`CommandDispatcher.java`）：旧版把 `screencap -p` 绑在 `root && canScreenshot()` 上（两者都要 root），无 root 的电视/盒子就直接跳过、硬走 MediaProjection——而 MediaProjection 在很多电视上取不到帧，导致「全部截图失败」。现改为**无条件先试本地 `screencap -p`**（`execBytes` 内部已处理有/无 root，通常无需 root），成功即用；仅失败才回退 MediaProjection。输出的 PNG 是原生分辨率，坐标映射不变。
+- **移除授权死循环**（`CaptureManager.java`）：旧版截图失败会执行 `resultData=null; resultCode=0` 清令牌 → 界面立刻显示「✗点授权」→ 用户重新授权 → 仍是同一个取不到帧的 MediaProjection → 又失败又清令牌。现在失败**只停投影、不清令牌**，并靠 screencap 兜底，不再反复要求授权。
+- **截屏按钮状态**（`MainActivity.java`）：screencap 可用时按钮显示「截屏 ✓免授权」，无需再点截屏授权。
+- **收剪贴板前台读**（`MainActivity.java` / `CommandDispatcher.java`）：旧版用 Service context 读系统剪贴板，Android 10+ 判为后台读取而拒绝，导致「App 在前台、剪贴板有内容却读为空」。现优先用 MainActivity 的 Activity context（有窗口焦点时读不受限）+ 多级回退（service 读→发剪贴缓存），并在日志记录每一步（是否有焦点/是否有 clip/来源）。
+- **构建标记自检**：启动日志第一行打印 `======== ht服务端构建 2025-12-10c ========`。**若日志里没有这一行，说明装的是旧 APK，本页所有修复均未生效**——必须重新构建并安装才有用。

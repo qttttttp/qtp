@@ -25,6 +25,46 @@ public class MainActivity extends Activity {
     private static final int REQ_CAPTURE = 9001;
     public static MainActivity instance;
 
+    /** 前台读到的剪贴板缓存：App 有窗口焦点时更新，供后台 HTTP 命令「收剪贴」读取。 */
+    private static String sForeClip = null;
+
+    /**
+     * 供 CommandDispatcher.doGetClip 调用：只有 Activity 在前台且有窗口焦点时读系统剪贴板才不受
+     * Android 10+ 后台限制。用 Service 的 context 读会被系统判为后台而返回 null/抛异常——
+     * 这正是「App 明明在前台、剪贴板有内容，却读为空」的根因。
+     * 有焦点时读成功会更新缓存；无焦点时回退最近一次成功读到的内容。
+     */
+    public static String readClipForeground() {
+        MainActivity a = instance;
+        if (a == null) return sForeClip;
+        try {
+            if (!a.hasWindowFocus()) {
+                L.w("收剪贴：Activity 无窗口焦点，回退缓存(" + (sForeClip == null ? "空" : sForeClip.length() + "字") + ")");
+                return sForeClip;
+            }
+            ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                L.w("收剪贴：系统剪贴板无内容（hasPrimaryClip=false）");
+                return sForeClip;
+            }
+            ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
+            if (item == null) return sForeClip;
+            CharSequence cs = item.coerceToText(a);
+            String s = cs == null ? null : cs.toString();
+            if (s != null && s.length() > 0) {
+                sForeClip = s;
+                L.i("收剪贴：前台读系统剪贴板成功 " + s.length() + " 字");
+                return s;
+            }
+        } catch (Throwable t) {
+            L.w("收剪贴：前台读剪贴板异常: " + t);
+        }
+        return sForeClip;
+    }
+
+    /** 拿不到系统剪贴板时的最后兜底：发剪贴/前台读的缓存综合判断交给调用方，这里仅返回前台缓存。 */
+    public static String foreClipCache() { return sForeClip; }
+
     private TextView log;
     private EditText cmdPortEt;
     private EditText imgPortEt;
@@ -343,10 +383,13 @@ public class MainActivity extends Activity {
         boolean a11y = e != null && e.a11y;
         a11yBtn.setText("无障碍 " + (a11y ? "✓已开启" : "✗点开启"));
 
-        // 实时读真实授权状态：令牌是进程内静态变量，服务重启后会丢失，
-        // 不能再用启动时缓存的 e.projection，否则「通知残留却显示已授权」误导用户。
+        // 截图现在优先走本地 screencap（无需 MediaProjection 授权）：
+        // 若 screencap 命令可用，直接显示「免授权」，避免用户反复点「截屏授权」。
+        // 只有 screencap 不可用时才显示投影授权状态。
+        boolean scReady = e != null && e.screencap;
         boolean proj = CaptureManager.authorized();
-        captureBtn.setText("截屏 " + (proj ? "✓已授权" : "✗点授权"));
+        if (scReady) captureBtn.setText("截屏 ✓免授权");
+        else captureBtn.setText("截屏 " + (proj ? "✓已授权" : "✗点授权"));
 
         projectionBtn.setText("投影 " + projectionName(Prefs.projectionMode(this)));
 
