@@ -80,9 +80,56 @@ public final class NoRootExecutor {
         if (kc == 4) return global(1, "返回");       // BACK
         if (kc == 187 || kc == 82) return global(3, "菜单/最近任务"); // RECENTS
 
-        // Dpad 方向键、数字键等真正硬件按键注入受限
+        // 方向键 / 确定：无 root 注入不了 keyevent，改用无障碍「焦点移动 → 滚动 → 滑动」三级替代
+        if (kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN
+                || kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            return dpad(kc, longPress);
+        }
+        if (kc == KeyEvent.KEYCODE_DPAD_CENTER) {
+            HtAccessibility h = HtAccessibility.get();
+            if (h == null) return "ERR: 确定键需要无障碍服务（root 模式可直接发 keyevent）";
+            return h.clickFocused() ? "OK(确定·点击焦点)" : "ERR: 当前界面没有可点击的焦点项";
+        }
+
+        // 其余系统级硬按键（电源/数字等）注入受限
         return "ERR: 按键码 " + kc + " 属于系统级按键，无 root 无法注入；"
                 + "请用「取点」视图点击屏幕对应位置代替";
+    }
+
+    /**
+     * 方向键的无障碍实现（无 root 环境）。
+     *
+     * 为什么要三级降级：
+     *  1) 焦点移动：绝大多数原生 View / RecyclerView 类 TV 界面，ACTION_FOCUS 就是 requestFocus，
+     *     效果与物理遥控器完全一致，优先用它；
+     *  2) 滚动：焦点项不可聚焦或界面是自绘时，对可滚动容器发 ACTION_SCROLL_*，列表能翻页；
+     *  3) 滑动：最后才用触摸手势兜底（TV 界面多半不响应，但部分投屏类应用可以）。
+     */
+    private String dpad(int kc, boolean longPress) {
+        HtAccessibility a = HtAccessibility.get();
+        String name = kc == KeyEvent.KEYCODE_DPAD_UP ? "上"
+                : kc == KeyEvent.KEYCODE_DPAD_DOWN ? "下"
+                : kc == KeyEvent.KEYCODE_DPAD_LEFT ? "左" : "右";
+        if (a == null) {
+            return "ERR: 方向键需要无障碍服务（root 模式可直接发 keyevent）";
+        }
+        int dx = kc == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : kc == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
+        int dy = kc == KeyEvent.KEYCODE_DPAD_UP ? -1 : kc == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
+
+        // 长按方向键：连走 3 格（无 root 没有系统级 repeat，只能自己补）
+        int times = longPress ? 3 : 1;
+        boolean moved = false;
+        for (int i = 0; i < times; i++) {
+            if (!a.focusMove(dx, dy)) break;
+            moved = true;
+        }
+        if (moved) return "OK(方向" + name + (longPress ? "×3" : "") + "·焦点)";
+
+        int dir = kc == KeyEvent.KEYCODE_DPAD_UP ? 0 : kc == KeyEvent.KEYCODE_DPAD_DOWN ? 1
+                : kc == KeyEvent.KEYCODE_DPAD_LEFT ? 2 : 3;
+        if (a.scrollDir(dir)) return "OK(方向" + name + "·滚动)";
+        if (a.swipeGesture(dir)) return "OK(方向" + name + "·滑动)";
+        return "ERR: 方向" + name + "没找到可移动的焦点，也没有可滚动区域；可用「取点」直接点";
     }
 
     private int mediaKeycode(int kc) {

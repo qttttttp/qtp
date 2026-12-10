@@ -6,10 +6,13 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
 
 /**
  * 无障碍服务：高版本（API 24+）无需 root 即可模拟点击 / 滑动 / 长按 / 全局按键 / 文字输入。
@@ -243,6 +246,242 @@ public class HtAccessibility extends AccessibilityService {
     /** 无障碍截屏通道是否可用（用于能力检测展示）。 */
     public static boolean canShot() {
         return Build.VERSION.SDK_INT >= 30 && instance != null;
+    }
+
+    //------------------------------------------------------------------
+    // 方向键替代（无 root 无法注入 Dpad keyevent，这里用无障碍三级替代）
+    //------------------------------------------------------------------
+    /**
+     * 朝 dx/dy 方向把 View 焦点挪一格。
+     *
+     * 原理：View.performAccessibilityAction(ACTION_FOCUS) 内部就是 requestFocus()，
+     * 所以只要在无障碍树里找到「几何位置在该方向上、同轴最近」的节点并执行 ACTION_FOCUS，
+     * 焦点就真的转移过去了——语义等同遥控器方向键，而不是「点一下屏幕」。
+     *
+     * 局限：Compose 等自绘界面若没有暴露 focusable 节点会返回 false，由调用方降级为滚动。
+     */
+    public boolean focusMove(int dx, int dy) {
+        if (instance == null) return false;
+        AccessibilityNodeInfo root;
+        try {
+            root = getRootInActiveWindow();
+        } catch (Throwable t) {
+            return false;
+        }
+        if (root == null) return false;
+
+        ArrayList<AccessibilityNodeInfo> nodes = new ArrayList<>();
+        collect(root, nodes, 0, true);
+
+        AccessibilityNodeInfo cur = null;
+        for (int i = 0; i < nodes.size(); i++) {
+            if (nodes.get(i).isFocused()) {
+                cur = nodes.get(i);
+                break;
+            }
+        }
+        if (cur == null) {
+            try {
+                cur = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (cur == null) return false;
+
+        Rect cr = new Rect();
+        cur.getBoundsInScreen(cr);
+        int ox = cr.centerX(), oy = cr.centerY();
+
+        AccessibilityNodeInfo best = null;
+        double bestScore = Double.MAX_VALUE;
+        Rect br = new Rect();
+        for (int i = 0; i < nodes.size(); i++) {
+            AccessibilityNodeInfo n = nodes.get(i);
+            if (n == cur || n.equals(cur)) continue;
+            n.getBoundsInScreen(br);
+            if (br.width() <= 0 || br.height() <= 0) continue;
+            // 跳过「包住当前焦点」的祖先容器：它中心常与焦点重合，会把焦点抢回去
+            if (br.contains(ox, oy)) continue;
+            int cx = br.centerX(), cy = br.centerY();
+            int pri;
+            if (dy < 0) {
+                if (cy >= oy - 8) continue;
+                pri = oy - cy;
+            } else if (dy > 0) {
+                if (cy <= oy + 8) continue;
+                pri = cy - oy;
+            } else if (dx < 0) {
+                if (cx >= ox - 8) continue;
+                pri = ox - cx;
+            } else {
+                if (cx <= ox + 8) continue;
+                pri = cx - ox;
+            }
+            // 主轴距离优先，垂直于方向的偏移按 2 倍计入，避免斜着跳到别的行
+            int sec = (dy != 0) ? Math.abs(cx - ox) : Math.abs(cy - oy);
+            double score = pri + sec * 2.0;
+            if (score < bestScore) {
+                bestScore = score;
+                best = n;
+            }
+        }
+        if (best == null) return false;
+        try {
+            boolean ok = best.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            if (ok) best.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+            L.i("方向键·焦点移动 " + (ok ? "成功" : "失败") + " score=" + (int) bestScore);
+            return ok;
+        } catch (Throwable t) {
+            L.w("焦点移动失败: " + t);
+            return false;
+        }
+    }
+
+    /** 确定键替代：点击当前焦点节点（焦点项自身不可点时向上找可点祖先）。 */
+    public boolean clickFocused() {
+        if (instance == null) return false;
+        AccessibilityNodeInfo root;
+        try {
+            root = getRootInActiveWindow();
+        } catch (Throwable t) {
+            return false;
+        }
+        if (root == null) return false;
+        AccessibilityNodeInfo cur = null;
+        ArrayList<AccessibilityNodeInfo> nodes = new ArrayList<>();
+        collect(root, nodes, 0, true);
+        for (int i = 0; i < nodes.size(); i++) {
+            if (nodes.get(i).isFocused()) {
+                cur = nodes.get(i);
+                break;
+            }
+        }
+        if (cur == null) {
+            try {
+                cur = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+            } catch (Throwable ignored) {
+            }
+        }
+        AccessibilityNodeInfo n = cur;
+        int hop = 0;
+        while (n != null && hop++ < 6) {
+            try {
+                if (n.isClickable() && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+            } catch (Throwable ignored) {
+            }
+            try {
+                n = n.getParent();
+            } catch (Throwable t) {
+                n = null;
+            }
+        }
+        return false;
+    }
+
+    /** 方向键降级通道：让可滚动容器滚一屏。dir: 0上 1下 2左 3右 */
+    public boolean scrollDir(int dir) {
+        if (instance == null) return false;
+        AccessibilityNodeInfo root;
+        try {
+            root = getRootInActiveWindow();
+        } catch (Throwable t) {
+            return false;
+        }
+        if (root == null) return false;
+        int action = scrollAction(dir);
+
+        // 先沿当前无障碍焦点的祖先链找，尽量滚「用户正在看的那个列表」
+        AccessibilityNodeInfo f = null;
+        try {
+            f = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+        } catch (Throwable ignored) {
+        }
+        AccessibilityNodeInfo n = f;
+        int hop = 0;
+        while (n != null && hop++ < 12) {
+            try {
+                if (n.isScrollable() && n.performAction(action)) {
+                    L.i("方向键·滚动成功(焦点祖先链)");
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                n = n.getParent();
+            } catch (Throwable t) {
+                n = null;
+            }
+        }
+
+        // 焦点不在滚动容器里（TV 焦点导航常见）：退而全树找第一个能响应的可滚动节点
+        ArrayList<AccessibilityNodeInfo> all = new ArrayList<>();
+        collect(root, all, 0, false);
+        for (int i = 0; i < all.size(); i++) {
+            try {
+                AccessibilityNodeInfo c = all.get(i);
+                if (c.isScrollable() && c.performAction(action)) {
+                    L.i("方向键·滚动成功(全树第 " + i + " 个)");
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    /** 方向键最后兜底：在屏幕中部划一下（TV 应用大多不响应触摸，权重最低）。 */
+    public boolean swipeGesture(int dir) {
+        if (instance == null || Build.VERSION.SDK_INT < 24) return false;
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        float w = dm.widthPixels, h = dm.heightPixels;
+        float cx = w / 2f, cy = h / 2f;
+        float dx = 0, dy = 0;
+        if (dir == 0) dy = h * 0.28f;        // 「上」= 想看上面的内容 → 手指向下滑
+        else if (dir == 1) dy = -h * 0.28f;  // 「下」= 想看下面的内容 → 手指向上滑
+        else if (dir == 2) dx = w * 0.30f;   // 「左」= 手指向右滑
+        else dx = -w * 0.30f;
+        return swipe(cx - dx / 2, cy - dy / 2, cx + dx / 2, cy + dy / 2, 260);
+    }
+
+    private int scrollAction(int dir) {
+        if (dir == 0) return AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+        if (dir == 1) return AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        // 左右滚动没有 ACTION_SCROLL_LEFT 常量，走 AccessibilityAction（API 23+）的 id
+        if (Build.VERSION.SDK_INT >= 23) {
+            return dir == 2
+                    ? AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.getId()
+                    : AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.getId();
+        }
+        return dir == 2 ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+    }
+
+    /**
+     * 收集节点。focusOnly=true 只收可聚焦/已聚焦节点（供焦点移动用）；
+     * false 收全部可见节点（供找可滚动容器用）。
+     */
+    private void collect(AccessibilityNodeInfo n, ArrayList<AccessibilityNodeInfo> out,
+                         int depth, boolean focusOnly) {
+        if (n == null || depth > 40 || out.size() > 1500) return;
+        try {
+            if (n.isVisibleToUser() && (!focusOnly || n.isFocusable() || n.isFocused())) {
+                out.add(n);
+            }
+        } catch (Throwable ignored) {
+        }
+        int cnt = 0;
+        try {
+            cnt = n.getChildCount();
+        } catch (Throwable ignored) {
+        }
+        for (int i = 0; i < cnt; i++) {
+            AccessibilityNodeInfo c = null;
+            try {
+                c = n.getChild(i);
+            } catch (Throwable ignored) {
+            }
+            if (c != null) collect(c, out, depth + 1, focusOnly);
+        }
     }
 
     //------------------------------------------------------------------
