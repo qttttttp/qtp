@@ -270,3 +270,12 @@ ht-server-android/
 - **截屏按钮状态**（`MainActivity.java`）：screencap 可用时按钮显示「截屏 ✓免授权」，无需再点截屏授权。
 - **收剪贴板前台读**（`MainActivity.java` / `CommandDispatcher.java`）：旧版用 Service context 读系统剪贴板，Android 10+ 判为后台读取而拒绝，导致「App 在前台、剪贴板有内容却读为空」。现优先用 MainActivity 的 Activity context（有窗口焦点时读不受限）+ 多级回退（service 读→发剪贴缓存），并在日志记录每一步（是否有焦点/是否有 clip/来源）。
 - **构建标记自检**：启动日志第一行打印 `======== ht服务端构建 2025-12-10c ========`。**若日志里没有这一行，说明装的是旧 APK，本页所有修复均未生效**——必须重新构建并安装才有用。
+
+## 截屏 Handler 崩溃修复（2025-12-10d）
+
+- **根因**（`CaptureManager.java`）：`MediaProjection.registerCallback(callback, null)` 第二个参数传 `null`，系统内部会执行无参 `new Handler()`，**要求当前线程已调用过 `Looper.prepare()`**。而截图命令来自 HTTP 线程池线程（如 `pool-6-thread-1`，无 Looper），于是每次截图都抛：
+  `java.lang.RuntimeException: Can't create handler inside thread Thread[...] that has not called Looper.prepare()`。
+  无 root 设备上 `screencap` 又无权限（返回空 PNG），两个通道同时失效 → 所有截图失败、取点视图/实时预览全挂。
+- **修复**：`registerCallback` 的 handler 改为 `new Handler(Looper.getMainLooper())`（主线程 Looper），不再依赖调用线程的 Looper。投影创建、VirtualDisplay/ImageReader 仍用原 `HandlerThread`，逻辑不变。
+- **构建标记升级**：启动日志第一行应为 `======== ht服务端构建 2025-12-10d ========`。若仍是 `2025-12-10c`，说明装的是旧 APK，本修复未生效。
+- **说明**：剪贴板收发（`~发剪贴~`/`~收剪贴~`）在日志中已正常工作，本次只改截图链路。

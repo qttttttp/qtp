@@ -13,6 +13,7 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 
@@ -131,6 +132,12 @@ public final class CaptureManager {
                     ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             final MediaProjection mp = mpm.getMediaProjection(resultCode, resultData);
             if (mp != null) {
+                // 关键：registerCallback 的 handler 不能传 null。
+                // 传 null 时系统内部会 new Handler()（无参）→ 要求当前线程有 Looper。
+                // 截图命令来自 HTTP 线程池线程（无 Looper），会抛
+                // "Can't create handler inside thread ... that has not called Looper.prepare()"，
+                // 导致无 root 设备每次截图都失败。这里显式用主线程 Looper 的 Handler。
+                Handler cbHandler = new Handler(Looper.getMainLooper());
                 mp.registerCallback(new MediaProjection.Callback() {
                     @Override
                     public void onStop() {
@@ -140,7 +147,7 @@ public final class CaptureManager {
                             L.w("系统已停止屏幕投影（锁屏/被抢占/撤销授权），下次截图需重新点「截屏授权」");
                         }
                     }
-                }, null);
+                }, cbHandler);
                 projection = mp;
                 L.i("已创建屏幕投影（会话保活，通知常驻）");
             }
