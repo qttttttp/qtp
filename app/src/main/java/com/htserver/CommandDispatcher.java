@@ -1,8 +1,11 @@
 package com.htserver;
 
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.view.KeyEvent;
 
+import android.util.Base64;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,6 +71,8 @@ public final class CommandDispatcher {
             if ("应用开".equals(name)) return doOpenApp(arg);
             if ("应用关".equals(name)) return doCloseApp(arg);
             if ("切换输入法".equals(name)) return doSwitchIme(arg);
+            if ("发剪贴".equals(name)) return doSetClip(arg);
+            if ("收剪贴".equals(name)) return doGetClip();
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);
@@ -194,8 +199,9 @@ public final class CommandDispatcher {
                 return "ERR: 未授权截屏，请在本机 App 里点「截屏授权」并允许";
             }
             CaptureManager.restore(ctx);
-            boolean ok = CaptureManager.capture(ctx, out);
-            return ok ? ("OK " + stamp) : "ERR: MediaProjection 截图失败";
+            boolean ok = CaptureManager.captureWithRetry(ctx, out);
+            return ok ? ("OK " + stamp)
+                      : "ERR: MediaProjection 截图失败（已重试；请在电视端 App 重新点截屏授权）";
         }
         return "ERR: 系统版本过低且无 root，无法截图";
     }
@@ -230,10 +236,12 @@ public final class CommandDispatcher {
                 L.e("内存截图失败：未授权截屏");
             } else {
                 CaptureManager.restore(ctx);
-                img = CaptureManager.captureBytes(ctx, jpegQuality);
+                img = CaptureManager.captureBytesWithRetry(ctx, jpegQuality);
                 if (img != null && img.length > 64) {
                     L.i("内存截图完成(MediaProjection): " + img.length + " 字节");
                 } else {
+                    // 带重试仍失败：给出明确诊断，便于客户端提示重新授权
+                    L.e("MediaProjection 截图失败（已自愈重试一次）：请在电视端 App 重新点「截屏授权」");
                     img = null;
                 }
             }
@@ -323,6 +331,53 @@ public final class CommandDispatcher {
         catch (NumberFormatException e) { return "ERR: 输入法序号不是数字，共 " + imes.size() + " 个"; }
         if (idx < 1 || idx > imes.size()) return "ERR: 序号超出范围（1-" + imes.size() + "）";
         return ok(Shell.exec("ime set '" + imes.get(idx - 1) + "'", 5000));
+    }
+
+    //------------------------------------------------------------------
+    // 剪贴板收发（HTTP 命令通道，与 ADB 完全独立）
+    //   发剪贴：参数是 UTF-8 文本的 Base64（NO_WRAP）→ 解码后写入系统剪贴板
+    //   收剪贴：读系统剪贴板文本 → UTF-8 Base64 后回 "OK <base64>"
+    //   用 Base64 承载中文/换行/特殊字符，避免命令串与换行被截断。
+    //   注意：Android 10+ 仅前台/默认输入法可"读"剪贴板；后台读失败会给出明确提示。
+    //------------------------------------------------------------------
+    private String doSetClip(String b64Arg) {
+        String arg = b64Arg == null ? "" : b64Arg.trim();
+        String text;
+        try {
+            byte[] bytes = Base64.decode(arg, Base64.NO_WRAP);
+            text = new String(bytes, "UTF-8");
+        } catch (Throwable t) {
+            return "ERR: 剪贴板内容解码失败 " + t;
+        }
+        if (text.length() == 0) return "ERR: 剪贴板内容为空";
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return "ERR: 无法获取剪贴板服务";
+            cm.setPrimaryClip(ClipData.newPlainText("ht遥控", text));
+            L.i("写剪贴板成功: " + text.length() + " 字符");
+            return "OK";
+        } catch (Throwable t) {
+            return "ERR: 写剪贴板失败 " + t;
+        }
+    }
+
+    private String doGetClip() {
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return "ERR: 无法获取剪贴板服务";
+            if (!cm.hasPrimaryClip()) return "OK ";   // 空剪贴板：OK + 空 payload
+            ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
+            if (item == null) return "OK ";
+            CharSequence cs = item.coerceToText(ctx);
+            String text = cs == null ? "" : cs.toString();
+            byte[] bytes = text.getBytes("UTF-8");
+            String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+            L.i("读剪贴板成功: " + text.length() + " 字符");
+            return "OK " + b64;
+        } catch (Throwable t) {
+            // Android 10+ 后台应用读剪贴板常被系统拒绝
+            return "ERR: 读剪贴板失败（可能需将 ht 服务端设为默认输入法或前台）：" + t;
+        }
     }
 
     private static String ok(String out) {

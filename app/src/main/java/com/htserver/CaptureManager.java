@@ -324,19 +324,65 @@ public final class CaptureManager {
                     reader.getSurface(), null, handler);
 
             synchronized (lock) {
-                long end = System.currentTimeMillis() + 5000;
+                long end = System.currentTimeMillis() + 8000;  // TV 合成慢，5s→8s
                 while (!done[0] && System.currentTimeMillis() < end) {
                     lock.wait(300);
                 }
             }
             vd.release();
             reader.close();
+            boolean got = result[0] != null && result[0].length > 64;
             stopAfterCapture(ctx);
-            return (result[0] != null && result[0].length > 64) ? result[0] : null;
+            if (!got) L.w("captureBytes 未拿到图像帧（投影可能被系统停止或合成超时）");
+            return got ? result[0] : null;
         } catch (Throwable t) {
             L.e("内存截屏异常: " + t);
             return null;
         }
+    }
+
+    /**
+     * 带自愈重试的落盘截图（供 ~截屏~ 取文件命令用）。逻辑同 captureBytesWithRetry。
+     */
+    public static boolean captureWithRetry(Context ctx, File outFile) {
+        boolean ok = capture(ctx, outFile);
+        if (ok) return true;
+        L.w("落盘截图第一次失败，清掉旧投影后重建重试…");
+        forceStopProjection();
+        ok = capture(ctx, outFile);
+        if (!ok) {
+            forceStopProjection();
+            resultCode = 0;
+            resultData = null;
+            L.e("落盘截图重试仍失败：已清空失效授权，请重新点「截屏授权」");
+        }
+        return ok;
+    }
+
+    /**
+     * 带自愈重试的内存截图（供 /shot 等关键命令用）。
+     *
+     * 电视盒子上 MediaProjection 的高发问题：投影被系统停掉/令牌一次性失效后，
+     * 静态 projection 引用还指向已死对象，ensureProjection 直接复用 → 每次截图都拿不到帧。
+     * 这里第一次失败就强制清掉旧投影引用、重建一次再试，能自愈"截一次成功后全失败"。
+     */
+    public static byte[] captureBytesWithRetry(Context ctx, int jpegQuality) {
+        byte[] r = captureBytes(ctx, jpegQuality);
+        if (r != null && r.length > 64) return r;
+        // 第一次失败：很可能是死投影/失效令牌 → 清掉重建，再试一次
+        L.w("内存截图第一次失败，清掉旧投影后重建重试…");
+        forceStopProjection();
+        r = captureBytes(ctx, jpegQuality);
+        if (r != null && r.length > 64) {
+            L.i("内存截图重试成功（自愈）: " + r.length + " 字节");
+        } else {
+            // 再失败：active 投影已不可用，主动清空令牌引用，提示界面需重新授权
+            forceStopProjection();
+            resultCode = 0;
+            resultData = null;
+            L.e("内存截图重试仍失败：已清空失效授权，请在本机 App 重新点「截屏授权」");
+        }
+        return r;
     }
 
     /** 兼容旧调用：投影改为按需创建，此处不再主动建。 */
