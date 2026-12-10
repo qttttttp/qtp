@@ -250,3 +250,10 @@ ht-server-android/
 │   └── values/strings.xml
 └── app/build.gradle              # minSdk 14，无第三方依赖
 ```
+
+## 稳定性修复（连续快速操作导致的卡死/闪退）
+
+- **Shell 执行不再永久阻塞**（`Shell.java`）：旧版在主线程阻塞读进程 stdout，`input keyevent`/`su` 子进程偶发卡住时会永久持有 synchronized 锁，导致**连点几次音量 +/- 后整个服务卡死**（音量、截图、剪贴板全部无响应）。现改为后台线程读流 + 主线程 `waitFor(timeout)`，超时强杀进程树（含 su 子进程）。
+- **截图资源必释放**（`CaptureManager.java`）：`capture()` / `captureBytes()` 的 `VirtualDisplay`、`ImageReader` 移入 finally 释放，异常路径不再泄漏 GraphicBuffer；两个方法加 `synchronized` 串行，避免并发截图导致 OOM 闪退。
+- **命令锁与截图锁分离**（`Shell.java`）：旧版 `exec`/`execBytes` 共用 `static synchronized`（Shell.class 单锁），而 root 截图 `screencap -p` 会持锁最长 8 秒。图片端口（8888）截图期间，命令端口（8765）的音量/按键/剪贴板全部排队等待 → 表现为「传输几次后连不上」「连点音量卡死」。现拆成 `CMD_LOCK`（短命令）+ `CAPTURE_LOCK`（截图）两把锁，截图不再饿死命令；`hasRoot()` 缓存命中时无锁读。
+- **取点截图节奏**（`CommandDispatcher.java`）：点击/输入/打开应用等命令（8765）与截图（8888）走两条独立连接并发，服务端常在电视画面还没刷新时就截图，导致「点完截到的还是点击前的旧画面」。现对画面变更命令打完成时间戳，截图前若距变更太近则等待画面稳定（约 450ms）再截；只在紧邻点击时生效，不影响正常定时预览。

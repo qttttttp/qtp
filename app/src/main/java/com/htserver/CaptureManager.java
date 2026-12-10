@@ -164,10 +164,12 @@ public final class CaptureManager {
     /**
      * 截屏并保存到 outFile。返回是否成功。
      */
-    public static boolean capture(Context ctx, File outFile) {
+    public static synchronized boolean capture(Context ctx, File outFile) {
         if (Build.VERSION.SDK_INT < 21) return false;
         MediaProjection mp = ensureProjection(ctx);
         if (mp == null) return false;
+        ImageReader reader = null;
+        VirtualDisplay vd = null;
         try {
             WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
             DisplayMetrics dm = new DisplayMetrics();
@@ -181,7 +183,7 @@ public final class CaptureManager {
                 thread.start();
             }
             Handler handler = new Handler(thread.getLooper());
-            ImageReader reader = ImageReader.newInstance(w, h,
+            reader = ImageReader.newInstance(w, h,
                     android.graphics.PixelFormat.RGBA_8888, 2);
             final Object lock = new Object();
             final boolean[] done = {false};
@@ -226,7 +228,7 @@ public final class CaptureManager {
                 }
             }, handler);
 
-            VirtualDisplay vd = mp.createVirtualDisplay("ht-capture", w, h, dpi,
+            vd = mp.createVirtualDisplay("ht-capture", w, h, dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     reader.getSurface(), null, handler);
 
@@ -236,14 +238,17 @@ public final class CaptureManager {
                     lock.wait(300);
                 }
             }
-            vd.release();
-            reader.close();
             boolean ok = outFile.exists() && outFile.length() > 64;
             stopAfterCapture(ctx);
             return ok;
         } catch (Throwable t) {
             L.e("截屏失败: " + t);
             return false;
+        } finally {
+            // 关键：任何异常路径都要释放 VirtualDisplay / ImageReader，
+            // 否则连续截图失败会堆积 GraphicBuffer 导致进程 OOM 闪退。
+            if (vd != null) { try { vd.release(); } catch (Throwable ignored) {} }
+            if (reader != null) { try { reader.close(); } catch (Throwable ignored) {} }
         }
     }
 
@@ -257,10 +262,12 @@ public final class CaptureManager {
     }
 
     /** jpegQuality>0 时压缩为 JPEG（高频预览），=0 为 PNG（取点定帧）。 */
-    public static byte[] captureBytes(Context ctx, int jpegQuality) {
+    public static synchronized byte[] captureBytes(Context ctx, int jpegQuality) {
         if (Build.VERSION.SDK_INT < 21) return null;
         MediaProjection mp = ensureProjection(ctx);
         if (mp == null) return null;
+        ImageReader reader = null;
+        VirtualDisplay vd = null;
         try {
             WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
             DisplayMetrics dm = new DisplayMetrics();
@@ -274,7 +281,7 @@ public final class CaptureManager {
                 thread.start();
             }
             Handler handler = new Handler(thread.getLooper());
-            ImageReader reader = ImageReader.newInstance(w, h,
+            reader = ImageReader.newInstance(w, h,
                     android.graphics.PixelFormat.RGBA_8888, 2);
             final Object lock = new Object();
             final boolean[] done = {false};
@@ -319,7 +326,7 @@ public final class CaptureManager {
                 }
             }, handler);
 
-            VirtualDisplay vd = mp.createVirtualDisplay("ht-capture-mem", w, h, dpi,
+            vd = mp.createVirtualDisplay("ht-capture-mem", w, h, dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     reader.getSurface(), null, handler);
 
@@ -329,8 +336,6 @@ public final class CaptureManager {
                     lock.wait(300);
                 }
             }
-            vd.release();
-            reader.close();
             boolean got = result[0] != null && result[0].length > 64;
             stopAfterCapture(ctx);
             if (!got) L.w("captureBytes 未拿到图像帧（投影可能被系统停止或合成超时）");
@@ -338,6 +343,10 @@ public final class CaptureManager {
         } catch (Throwable t) {
             L.e("内存截屏异常: " + t);
             return null;
+        } finally {
+            // 任何异常路径都释放，避免连续失败堆积 GraphicBuffer → OOM 闪退。
+            if (vd != null) { try { vd.release(); } catch (Throwable ignored) {} }
+            if (reader != null) { try { reader.close(); } catch (Throwable ignored) {} }
         }
     }
 

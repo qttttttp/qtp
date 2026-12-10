@@ -25,6 +25,19 @@ public final class CommandDispatcher {
     private final NoRootExecutor noRoot;
     private File shotDir;
 
+    /**
+     * 取点节奏：点击/输入等命令（8765 端口）与截图（8888 端口）走两条独立连接并发，
+     * 服务端常在电视画面还没刷新完时就截图，导致「点了之后截到的还是点击前的旧画面」。
+     * 这里记录最近一次「画面变更命令」完成的时刻；截图前若距它太近，就等到画面稳定再截。
+     */
+    private final Object visualLock = new Object();
+    private volatile long lastVisualChangeAt = 0L;
+    private volatile boolean visualChanging = false;
+    /** 画面变更后等待稳定的时间（毫秒）。电视/盒子渲染较慢，给 450ms。 */
+    private static final long SETTLE_MS = 450L;
+    /** 截图请求等待画面操作完成的最长时间，防止命令异常卡住截图。 */
+    private static final long MAX_WAIT_VISUAL_MS = 2000L;
+
     public CommandDispatcher(Context ctx, RootEnv env) {
         this.ctx = ctx;
         this.env = env;
@@ -60,6 +73,12 @@ public final class CommandDispatcher {
         String name = raw.substring(1, i);
         String arg = raw.substring(i + 1);
 
+        // 这些命令会改变电视画面：执行期间标记 visualChanging，完成后更新时间戳。
+        // 截图请求据此等待画面稳定，避免截到点击前的旧画面。
+        boolean visual = "点击".equals(name) || "滑动".equals(name) || "右击".equals(name)
+                || "输入".equals(name) || "应用开".equals(name) || "切换输入法".equals(name)
+                || "发剪贴".equals(name);
+        if (visual) synchronized (visualLock) { visualChanging = true; }
         try {
             if ("按键".equals(name)) return doKey(arg);
             if ("点击".equals(name)) return doClick(arg);
@@ -77,6 +96,44 @@ public final class CommandDispatcher {
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);
             return "ERR: 命令异常 " + t;
+        } finally {
+            if (visual) {
+                synchronized (visualLock) {
+                    lastVisualChangeAt = System.currentTimeMillis();
+                    visualChanging = false;
+                    visualLock.notifyAll();
+                }
+            }
+        }
+    }
+
+    /**
+     * 截图前的画面稳定等待：
+     *  1) 若有画面变更命令正在执行，最多等 MAX_WAIT_VISUAL_MS 让它完成；
+     *  2) 命令完成后，若距变更时刻不足 SETTLE_MS，补足等待让电视画面刷新完。
+     * 只有紧邻点击/输入时才会真正等待；普通定时预览（远离任何变更）不会被拖慢。
+     */
+    private void settleBeforeShot() {
+        long waited = 0L;
+        synchronized (visualLock) {
+            while (visualChanging && waited < MAX_WAIT_VISUAL_MS) {
+                try {
+                    visualLock.wait(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                waited += 50;
+            }
+        }
+        long since = System.currentTimeMillis() - lastVisualChangeAt;
+        if (lastVisualChangeAt > 0 && since >= 0 && since < SETTLE_MS) {
+            long rest = SETTLE_MS - since;
+            try {
+                Thread.sleep(rest);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -220,6 +277,8 @@ public final class CommandDispatcher {
      * =0 返回原始 PNG（取点定帧用，无损）。
      */
     public byte[] screenshotBytes(int jpegQuality) {
+        // 等电视画面稳定再截，避免取点点击后截到旧画面（只在紧邻变更时等待）
+        settleBeforeShot();
         byte[] img = null;
         if (useRoot() && env.canScreenshot()) {
             byte[] png = Shell.execBytes("screencap -p", 8000);
