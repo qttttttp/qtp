@@ -279,3 +279,15 @@ ht-server-android/
 - **修复**：`registerCallback` 的 handler 改为 `new Handler(Looper.getMainLooper())`（主线程 Looper），不再依赖调用线程的 Looper。投影创建、VirtualDisplay/ImageReader 仍用原 `HandlerThread`，逻辑不变。
 - **构建标记升级**：启动日志第一行应为 `======== ht服务端构建 2025-12-10d ========`。若仍是 `2025-12-10c`，说明装的是旧 APK，本修复未生效。
 - **说明**：剪贴板收发（`~发剪贴~`/`~收剪贴~`）在日志中已正常工作，本次只改截图链路。
+
+## 截图全黑修复：丢弃首帧空帧（2025-12-10e）
+
+- **现象**：Handler 修好后日志已出现 `已创建屏幕投影` 和 `内存截图完成(MediaProjection): 9793 字节`，但客户端背景是**纯黑**、不是电视画面。
+- **根因**：`MediaProjection` 创建 `VirtualDisplay` 后，系统会**先推一帧尚未合成的空帧**（RGBA 四个通道全为 0）。旧代码在 `onImageAvailable` 里拿到这一帧就当成结果保存了。全 0 像素的 PNG 压缩后只有几 KB（1920×1080 全透明 PNG 实测约 8.1KB，纯黑约 6.1KB，与日志里的 9793 字节吻合），解码后是**全透明**，客户端渲染即纯黑。
+- **修复**（`CaptureManager.java`）：
+  1. 新增 `hasVisiblePixels(buf)`：采样约 2048 个像素，四字节全 0 判定为空帧。纯黑界面 alpha=255 不会被误杀。
+  2. `capture()` / `captureBytes()` 的 `onImageAvailable` 中，**1.5 秒内的空帧一律丢弃**，继续等系统真正合成出画面并打印 `丢弃空帧(第 N 帧，Xms)`；超过 1.5 秒仍为空才接受（防止真实黑屏时无限等待）。
+  3. 等待循环内新增**重挂 Surface**（`setSurface(null)` → `setSurface(surface)`，最多 2 次）：静止画面（电视桌面不动）时系统可能只推一次空帧、之后不再回调，重挂能强制它重新合成并推帧。
+  4. 屏幕尺寸获取改用 `screenMetrics()`：优先 `DisplayManager.getDisplay(DEFAULT_DISPLAY).getRealMetrics()`，比 Service context 下的 `WindowManager.getMetrics()` 更可靠，避免尺寸不匹配导致镜像异常。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10e ========`（仍是 `d`/`c` 即为旧 APK）。截图日志应出现 `丢弃空帧(第 1 帧…)` 后紧跟 `内存截图完成(MediaProjection): <几十万字节>`；字节数从 ~9.8KB 涨到几百 KB，即说明抓到的是真画面。
+

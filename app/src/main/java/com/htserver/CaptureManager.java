@@ -15,6 +15,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.view.Display;
 import android.view.WindowManager;
 
 import java.io.ByteArrayOutputStream;
@@ -45,6 +46,61 @@ public final class CaptureManager {
     private static boolean stoppingBySelf = false; // 区分「自己 stop」与「系统 onStop」
 
     private CaptureManager() {}
+
+    /**
+     * 获取屏幕真实分辨率。
+     *
+     * 为什么不用 wm.getDefaultDisplay().getMetrics()：
+     * 从 Service context 取 WindowManager 时，Android 11+ 对非 Activity context 的
+     * display 查询有限制，拿到的可能不是物理分辨率；DisplayManager 的
+     * getDisplay(DEFAULT_DISPLAY) + getRealMetrics() 在后台 Service 里更可靠。
+     * 尺寸不对会让 VirtualDisplay 与屏幕不匹配，镜像出来的画面可能异常。
+     */
+    private static DisplayMetrics screenMetrics(Context ctx) {
+        DisplayMetrics dm = new DisplayMetrics();
+        try {
+            DisplayManager dmgr = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+            Display d = dmgr == null ? null : dmgr.getDisplay(Display.DEFAULT_DISPLAY);
+            if (d != null) {
+                d.getRealMetrics(dm);
+                if (dm.widthPixels > 0 && dm.heightPixels > 0 && dm.densityDpi > 0) return dm;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            wm.getDefaultDisplay().getRealMetrics(dm);
+            if (dm.widthPixels > 0 && dm.heightPixels > 0 && dm.densityDpi > 0) return dm;
+        } catch (Throwable ignored) {}
+        DisplayMetrics res = ctx.getResources().getDisplayMetrics();
+        if (dm.widthPixels <= 0 || dm.heightPixels <= 0) return res;
+        return dm;
+    }
+
+    /**
+     * 判断一帧是否「真的画好了」。
+     *
+     * 电视/盒子上 MediaProjection 创建 VirtualDisplay 后，系统会**先推一帧未合成的空帧**
+     * （RGBA 四个通道全 0）。这种帧 PNG 压缩后只有几 KB，解码出来是全透明，
+     * 客户端加载后就是一片纯黑——日志里「截到 9793 字节却全黑」正是这一帧。
+     *
+     * 判定方式：采样若干像素，四个字节全 0 视为空；只要出现任意非 0 字节，
+     * 说明画面已经合成（纯黑界面 alpha 也是 255，不会被误杀）。
+     */
+    private static boolean hasVisiblePixels(ByteBuffer buf) {
+        if (buf == null) return false;
+        int cap = buf.capacity();
+        if (cap < 8) return false;
+        // 采样约 2048 个点，步长按 4 字节像素对齐
+        int step = (cap / 2048) & ~3;
+        if (step < 4) step = 4;
+        int n = 0;
+        for (int i = 0; i + 4 <= cap; i += step) {
+            if (buf.get(i) != 0 || buf.get(i + 1) != 0
+                    || buf.get(i + 2) != 0 || buf.get(i + 3) != 0) return true;
+            if (++n >= 4096) break;
+        }
+        return false;
+    }
 
     /** 由 MainActivity 按钮触发，弹出系统授权框（有 root 时先自动 appops 免弹窗）。 */
     public static void requestPermission(Activity activity, int requestCode) {
@@ -204,9 +260,7 @@ public final class CaptureManager {
         ImageReader reader = null;
         VirtualDisplay vd = null;
         try {
-            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
-            DisplayMetrics dm = new DisplayMetrics();
-            wm.getDefaultDisplay().getMetrics(dm);
+            DisplayMetrics dm = screenMetrics(ctx);
             int w = dm.widthPixels;
             int h = dm.heightPixels;
             int dpi = dm.densityDpi;
@@ -220,6 +274,8 @@ public final class CaptureManager {
                     android.graphics.PixelFormat.RGBA_8888, 2);
             final Object lock = new Object();
             final boolean[] done = {false};
+            final long startMs = System.currentTimeMillis();
+            final int[] emptyFrames = {0};
 
             reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override
@@ -233,6 +289,21 @@ public final class CaptureManager {
                         ByteBuffer buf = planes[0].getBuffer();
                         int pixelStride = planes[0].getPixelStride();
                         int rowStride = planes[0].getRowStride();
+                        // 【关键】丢弃 VirtualDisplay 刚建立时推来的「未合成空帧」。
+                        // 这种帧 RGBA 全 0，压缩后仅几 KB，解码即全透明 → 客户端看到纯黑。
+                        // 1.5s 内的空帧一律跳过，等系统真正合成出画面；超过 1.5s 仍空
+                        // 才接受（说明画面本身就是黑的，不能无限等待）。
+                        if (!hasVisiblePixels(buf)) {
+                            long el = System.currentTimeMillis() - startMs;
+                            if (el < 1500) {
+                                emptyFrames[0]++;
+                                if (emptyFrames[0] <= 3) {
+                                    L.w("丢弃空帧(第 " + emptyFrames[0] + " 帧，" + el + "ms)，等待画面合成…");
+                                }
+                                return;
+                            }
+                            L.w("等待 " + el + "ms 仍无画面内容，按真实黑屏处理");
+                        }
                         int rowPadding = rowStride - pixelStride * w;
                         android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
                                 w + rowPadding / pixelStride, h,
@@ -266,9 +337,25 @@ public final class CaptureManager {
                     reader.getSurface(), null, handler);
 
             synchronized (lock) {
-                long end = System.currentTimeMillis() + 5000;
+                long end = System.currentTimeMillis() + 8000;  // 首帧合成可能要几秒
+                int refresh = 0;
                 while (!done[0] && System.currentTimeMillis() < end) {
                     lock.wait(300);
+                    if (done[0]) break;
+                    // 静止画面（电视桌面不动）时，系统可能只在创建投影时推一次空帧、
+                    // 之后不再回调，光等永远等不到。重挂一次 Surface 会强制它重新
+                    // 合成并推帧，能把这类"卡在空帧"的情况救回来（最多重试 2 次）。
+                    long el = System.currentTimeMillis() - startMs;
+                    if (vd != null && refresh < 2 && el > 1200L * (refresh + 1)) {
+                        try {
+                            vd.setSurface(null);
+                            vd.setSurface(reader.getSurface());
+                            refresh++;
+                            L.w("等待首帧超时(" + el + "ms)，重挂 Surface 触发重新合成（第 " + refresh + " 次）");
+                        } catch (Throwable t) {
+                            refresh = 2;
+                        }
+                    }
                 }
             }
             boolean ok = outFile.exists() && outFile.length() > 64;
@@ -302,9 +389,7 @@ public final class CaptureManager {
         ImageReader reader = null;
         VirtualDisplay vd = null;
         try {
-            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
-            DisplayMetrics dm = new DisplayMetrics();
-            wm.getDefaultDisplay().getMetrics(dm);
+            DisplayMetrics dm = screenMetrics(ctx);
             int w = dm.widthPixels;
             int h = dm.heightPixels;
             int dpi = dm.densityDpi;
@@ -319,6 +404,8 @@ public final class CaptureManager {
             final Object lock = new Object();
             final boolean[] done = {false};
             final byte[][] result = {null};
+            final long startMs = System.currentTimeMillis();
+            final int[] emptyFrames = {0};
 
             reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override
@@ -331,6 +418,18 @@ public final class CaptureManager {
                         ByteBuffer buf = planes[0].getBuffer();
                         int pixelStride = planes[0].getPixelStride();
                         int rowStride = planes[0].getRowStride();
+                        // 同 capture()：丢弃 VirtualDisplay 建成瞬间的未合成空帧（RGBA 全 0）。
+                        if (!hasVisiblePixels(buf)) {
+                            long el = System.currentTimeMillis() - startMs;
+                            if (el < 1500) {
+                                emptyFrames[0]++;
+                                if (emptyFrames[0] <= 3) {
+                                    L.w("内存截图丢弃空帧(第 " + emptyFrames[0] + " 帧，" + el + "ms)，等待画面合成…");
+                                }
+                                return;
+                            }
+                            L.w("内存截图等待 " + el + "ms 仍无画面内容，按真实黑屏处理");
+                        }
                         int rowPadding = rowStride - pixelStride * w;
                         android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
                                 w + rowPadding / pixelStride, h,
@@ -365,8 +464,22 @@ public final class CaptureManager {
 
             synchronized (lock) {
                 long end = System.currentTimeMillis() + 8000;  // TV 合成慢，5s→8s
+                int refresh = 0;
                 while (!done[0] && System.currentTimeMillis() < end) {
                     lock.wait(300);
+                    if (done[0]) break;
+                    // 同 capture()：静止画面只推一次空帧时，重挂 Surface 强制重新合成。
+                    long el = System.currentTimeMillis() - startMs;
+                    if (vd != null && refresh < 2 && el > 1200L * (refresh + 1)) {
+                        try {
+                            vd.setSurface(null);
+                            vd.setSurface(reader.getSurface());
+                            refresh++;
+                            L.w("内存截图等待首帧超时(" + el + "ms)，重挂 Surface 触发重新合成（第 " + refresh + " 次）");
+                        } catch (Throwable t) {
+                            refresh = 2;
+                        }
+                    }
                 }
             }
             boolean got = result[0] != null && result[0].length > 64;
