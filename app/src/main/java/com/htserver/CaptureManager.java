@@ -100,6 +100,28 @@ public final class CaptureManager {
         return resultData != null && resultCode != 0;
     }
 
+    /**
+     * 诊断当前授权状态，用于日志/界面提示，区分「从未授权 / 进程重启丢失 / 已撤销」。
+     * 令牌是进程内静态变量：服务被系统杀掉重启（START_STICKY）后必丢失，
+     * 而系统投屏通知可能残留，导致「通知还在、却提示未授权」的困惑。
+     */
+    public static String authReason() {
+        if (resultData != null && resultCode != 0) return "已授权";
+        if (projection != null) return "投影在但令牌丢失（服务可能已重启，请重新点截屏授权）";
+        return "未授权（请在本机 App 点「截屏授权」）";
+    }
+
+    /**
+     * 彻底清除授权状态（令牌 + 投影 + 通知）。供界面「清除授权」或确认失效时调用，
+     * 保证令牌与系统通知状态一致，避免「通知在=以为已授权」的误判。
+     */
+    public static void clearAuth() {
+        forceStopProjection();
+        resultCode = 0;
+        resultData = null;
+        L.i("已清除截屏授权状态（含通知）");
+    }
+
     /** 按需创建投影：会话保活模式下只创建一次，之后一直复用。 */
     private static MediaProjection ensureProjection(Context ctx) {
         if (projection != null) return projection;
@@ -123,8 +145,12 @@ public final class CaptureManager {
                 L.i("已创建屏幕投影（会话保活，通知常驻）");
             }
         } catch (Throwable t) {
-            L.e("创建投影失败: " + t + "（请重新点「截屏授权」）");
+            L.e("创建投影失败: " + t + "（令牌可能已失效，请重新点「截屏授权」）");
             projection = null;
+            // 旧令牌已无法重建投影：主动清空令牌，使 authorized() 与通知状态一致。
+            // 否则会出现「通知残留 + 反复用死令牌截图失败」的矛盾状态。
+            resultCode = 0;
+            resultData = null;
         }
         return projection;
     }
@@ -394,8 +420,10 @@ public final class CaptureManager {
         return r;
     }
 
-    /** 兼容旧调用：投影改为按需创建，此处不再主动建。 */
+    /** 兼容旧调用：投影改为按需创建，此处不再主动建；仅打印授权状态诊断。 */
     public static void restore(Context ctx) {
-        // no-op
+        // 令牌是进程内静态变量：服务 START_STICKY 重启后必为空，无法跨进程恢复，
+        // 需重新点「截屏授权」。这里明确记录，避免「通知残留却提示未授权」的困惑。
+        L.i("截屏授权状态（服务启动）: " + authReason());
     }
 }

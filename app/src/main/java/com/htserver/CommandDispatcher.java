@@ -38,6 +38,13 @@ public final class CommandDispatcher {
     /** 截图请求等待画面操作完成的最长时间，防止命令异常卡住截图。 */
     private static final long MAX_WAIT_VISUAL_MS = 2000L;
 
+    /**
+     * 发剪贴缓存：Android 10+ 后台服务读系统剪贴板常被拒绝，
+     * 故把「发剪贴」写入的文本缓存下来，「收剪贴」读不到系统剪贴板时回退此缓存，
+     * 保证「发过的内容一定能收回」。进程重启后缓存丢失属正常（需在发一次）。
+     */
+    private volatile String lastClipText = null;
+
     public CommandDispatcher(Context ctx, RootEnv env) {
         this.ctx = ctx;
         this.env = env;
@@ -253,7 +260,7 @@ public final class CommandDispatcher {
         // 无 root：MediaProjection
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
-                return "ERR: 未授权截屏，请在本机 App 里点「截屏授权」并允许";
+                return "ERR: 未授权截屏（" + CaptureManager.authReason() + "）";
             }
             CaptureManager.restore(ctx);
             boolean ok = CaptureManager.captureWithRetry(ctx, out);
@@ -292,7 +299,7 @@ public final class CommandDispatcher {
         // 无 root：MediaProjection
         if (img == null && android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
-                L.e("内存截图失败：未授权截屏");
+                L.e("内存截图失败：未授权截屏（" + CaptureManager.authReason() + "）");
             } else {
                 CaptureManager.restore(ctx);
                 img = CaptureManager.captureBytesWithRetry(ctx, jpegQuality);
@@ -413,6 +420,7 @@ public final class CommandDispatcher {
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return "ERR: 无法获取剪贴板服务";
             cm.setPrimaryClip(ClipData.newPlainText("ht遥控", text));
+            lastClipText = text;   // 缓存：供后台读受限时「收剪贴」回退
             L.i("写剪贴板成功: " + text.length() + " 字符");
             // 写剪贴板后自动上屏到当前输入栏（用户要求：有输入光标时发给输入法上屏）。
             // 优先用无障碍直接对焦点输入框 setText（最可靠，不依赖输入法类型）；
@@ -442,22 +450,39 @@ public final class CommandDispatcher {
     }
 
     private String doGetClip() {
+        String text = null;
+        // 先尝试读系统剪贴板（Android 10+ 后台服务常被拒，失败则回退缓存）
         try {
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm == null) return "ERR: 无法获取剪贴板服务";
-            if (!cm.hasPrimaryClip()) return "OK ";   // 空剪贴板：OK + 空 payload
-            ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
-            if (item == null) return "OK ";
-            CharSequence cs = item.coerceToText(ctx);
-            String text = cs == null ? "" : cs.toString();
-            byte[] bytes = text.getBytes("UTF-8");
-            String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
-            L.i("读剪贴板成功: " + text.length() + " 字符");
-            return "OK " + b64;
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
+                if (item != null) {
+                    CharSequence cs = item.coerceToText(ctx);
+                    if (cs != null) text = cs.toString();
+                }
+            }
         } catch (Throwable t) {
-            // Android 10+ 后台应用读剪贴板常被系统拒绝
-            return "ERR: 读剪贴板失败（可能需将 ht 服务端设为默认输入法或前台）：" + t;
+            L.w("后台读系统剪贴板受限: " + t + " → 回退发剪贴缓存");
         }
+        String src = "系统剪贴板";
+        if (text == null || text.length() == 0) {
+            // 回退：用「发剪贴」时缓存的文本，保证发过的内容能收回
+            text = lastClipText;
+            src = "发剪贴缓存";
+        }
+        if (text == null || text.length() == 0) {
+            // 都没有：明确告知用户原因，而不是返回空让客户端误判
+            return "ERR: 电视剪贴板为空，且后台读系统剪贴板受限。请先用「发剪贴」发送文本，或将 ht 服务端设为默认输入法后重试";
+        }
+        byte[] bytes;
+        try {
+            bytes = text.getBytes("UTF-8");
+        } catch (Throwable t) {
+            return "ERR: 剪贴板编码失败 " + t;
+        }
+        String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+        L.i("读剪贴板成功(" + src + "): " + text.length() + " 字符");
+        return "OK " + b64;
     }
 
     private static String ok(String out) {

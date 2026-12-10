@@ -343,7 +343,9 @@ public class MainActivity extends Activity {
         boolean a11y = e != null && e.a11y;
         a11yBtn.setText("无障碍 " + (a11y ? "✓已开启" : "✗点开启"));
 
-        boolean proj = e != null && e.projection;
+        // 实时读真实授权状态：令牌是进程内静态变量，服务重启后会丢失，
+        // 不能再用启动时缓存的 e.projection，否则「通知残留却显示已授权」误导用户。
+        boolean proj = CaptureManager.authorized();
         captureBtn.setText("截屏 " + (proj ? "✓已授权" : "✗点授权"));
 
         projectionBtn.setText("投影 " + projectionName(Prefs.projectionMode(this)));
