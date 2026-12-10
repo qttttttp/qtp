@@ -355,7 +355,28 @@ public final class CommandDispatcher {
             if (cm == null) return "ERR: 无法获取剪贴板服务";
             cm.setPrimaryClip(ClipData.newPlainText("ht遥控", text));
             L.i("写剪贴板成功: " + text.length() + " 字符");
-            return "OK";
+            // 写剪贴板后自动上屏到当前输入栏（用户要求：有输入光标时发给输入法上屏）。
+            // 优先用无障碍直接对焦点输入框 setText（最可靠，不依赖输入法类型）；
+            // 无障碍不可用时回退到现有输入通道（内置输入法 HtIme / Trime 广播 / ADBKeyboard）。
+            String up;
+            boolean did = false;
+            HtAccessibility acc = HtAccessibility.get();
+            if (acc != null) {
+                try { did = acc.inputText(text); } catch (Throwable ignore) {}
+            }
+            if (did) {
+                up = "已上屏到输入栏(无障碍)";
+            } else {
+                try {
+                    String r = doInput(text);
+                    if (r != null && r.startsWith("OK")) up = "已上屏到输入栏(输入法)";
+                    else up = "已写剪贴板,但未找到输入焦点(" + (r == null ? "无可用通道" : r) + ")";
+                } catch (Throwable t) {
+                    up = "已写剪贴板,上屏异常(" + t + ")";
+                }
+            }
+            L.i("发剪贴: " + up);
+            return "OK " + up;
         } catch (Throwable t) {
             return "ERR: 写剪贴板失败 " + t;
         }
