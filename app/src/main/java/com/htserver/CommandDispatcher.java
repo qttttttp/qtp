@@ -505,7 +505,19 @@ public final class CommandDispatcher {
             L.w("前台读剪贴板调用异常: " + t);
         }
 
-        // 【次选】Service context 直接读（旧逻辑，部分低版本/默认输入法场景可用）
+        // 【次选】悬浮窗前台读：Activity 不在前台（电视正在别的界面）时，临时添加一个
+        // 1×1、几乎全透明、不可触摸但可获焦的悬浮窗，让系统判定本应用在前台，
+        // 从而绕过 Android 10+「只有前台应用能读剪贴板」的限制。
+        // 读完后立即移除窗口、把焦点还给电视当前界面。
+        if (text == null) {
+            String ov = ClipboardOverlay.read(ctx, 350);
+            if (ov != null && ov.length() > 0) {
+                text = ov;
+                src = "悬浮窗前台";
+            }
+        }
+
+        // 【三选】Service context 直接读（部分低版本/默认输入法场景可用）
         if (text == null) {
             try {
                 ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -533,9 +545,11 @@ public final class CommandDispatcher {
 
         if (text == null || text.length() == 0) {
             // 都没有：给出明确诊断，含具体原因
-            L.e("收剪贴失败：前台读/系统读/缓存均为空。App在前台=" + (MainActivity.instance != null)
-                    + " 焦点=" + (MainActivity.instance != null && MainActivity.instance.hasWindowFocus()));
-            return "ERR: 未读到剪贴板（App需真正处于前台并有焦点，或把 ht 设为默认输入法）。若刚复制，请切回电视App再点收剪贴";
+            L.e("收剪贴失败：前台读/悬浮窗读/系统读/缓存均为空。App在前台=" + (MainActivity.instance != null)
+                    + " 焦点=" + (MainActivity.instance != null && MainActivity.instance.hasWindowFocus())
+                    + " 悬浮窗权限=" + ClipboardOverlay.canUse(ctx));
+            return "ERR: 未读到剪贴板（可在设置里给 ht 开「显示在其他应用上层」用悬浮窗保持前台读取；"
+                    + "或把 ht 设为默认输入法）。若刚复制，请切回电视App再点收剪贴";
         }
         byte[] bytes;
         try {

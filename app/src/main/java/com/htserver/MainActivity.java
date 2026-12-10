@@ -36,19 +36,21 @@ public class MainActivity extends Activity {
      */
     public static String readClipForeground() {
         MainActivity a = instance;
-        if (a == null) return sForeClip;
+        // 注意：这里不再返回缓存。旧实现「无焦点就返回 sForeClip」会让调用方误以为读到了，
+        // 从而跳过悬浮窗 / Service 通道，最终把上次发剪贴的旧内容当成电视当前剪贴板。
+        if (a == null) return null;
         try {
             if (!a.hasWindowFocus()) {
-                L.w("收剪贴：Activity 无窗口焦点，回退缓存(" + (sForeClip == null ? "空" : sForeClip.length() + "字") + ")");
-                return sForeClip;
+                L.w("收剪贴：Activity 无窗口焦点，交给悬浮窗/Service 通道");
+                return null;
             }
             ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null || !cm.hasPrimaryClip()) {
                 L.w("收剪贴：系统剪贴板无内容（hasPrimaryClip=false）");
-                return sForeClip;
+                return null;
             }
             ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
-            if (item == null) return sForeClip;
+            if (item == null) return null;
             CharSequence cs = item.coerceToText(a);
             String s = cs == null ? null : cs.toString();
             if (s != null && s.length() > 0) {
@@ -59,7 +61,7 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             L.w("收剪贴：前台读剪贴板异常: " + t);
         }
-        return sForeClip;
+        return null;
     }
 
     /** 拿不到系统剪贴板时的最后兜底：发剪贴/前台读的缓存综合判断交给调用方，这里仅返回前台缓存。 */
