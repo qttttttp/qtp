@@ -136,6 +136,7 @@ public final class CaptureManager {
             forceStopProjection();
             resultCode = 0;
             resultData = null;
+            clearSavedToken(ctx);
             return;
         }
         // 换了新令牌：必须停掉旧投影（旧 token 已废），否则新 token 建不出来
@@ -143,6 +144,55 @@ public final class CaptureManager {
         resultCode = code;
         resultData = data;
         L.i("截屏授权成功（已保存令牌）");
+        saveToken(ctx);
+    }
+
+    //------------------------------------------------------------------
+    // 授权令牌持久化（Tasker 同款：只点一次，之后重启也能复用）
+    //
+    // resultData 里是 system_server 侧的 IMediaProjection binder 凭据，不是本进程对象，
+    // 序列化保存后新进程反序列化仍指向同一系统对象，因此无需重新弹授权框。
+    // 只有系统主动回收（锁屏/被抢占/撤销/Android 14 的复用限制）才失效，
+    // 那时自动清掉并提示重新授权一次。
+    //------------------------------------------------------------------
+    private static void saveToken(Context ctx) {
+        if (ctx == null || resultData == null || resultCode == 0) return;
+        try {
+            android.os.Parcel p = android.os.Parcel.obtain();
+            resultData.writeToParcel(p, 0);
+            byte[] bytes = p.marshall();
+            p.recycle();
+            String b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
+            Prefs.setMpToken(ctx, resultCode, b64);
+            L.i("截屏授权已持久化（下次启动免重新授权，令牌 " + bytes.length + " 字节）");
+        } catch (Throwable t) {
+            L.w("持久化截屏授权失败: " + t);
+        }
+    }
+
+    private static boolean loadToken(Context ctx) {
+        try {
+            String b64 = Prefs.mpToken(ctx);
+            int code = Prefs.mpTokenCode(ctx);
+            if (b64 == null || b64.length() == 0 || code == 0) return false;
+            byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP);
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.unmarshall(bytes, 0, bytes.length);
+            p.setDataPosition(0);
+            Intent it = Intent.CREATOR.createFromParcel(p);
+            p.recycle();
+            if (it == null) return false;
+            resultCode = code;
+            resultData = it;
+            return true;
+        } catch (Throwable t) {
+            L.w("读取持久化授权失败: " + t);
+            return false;
+        }
+    }
+
+    private static void clearSavedToken(Context ctx) {
+        try { Prefs.clearMpToken(ctx); } catch (Throwable ignored) {}
     }
 
     private static boolean sameIntent(Intent a, Intent b) {
@@ -172,14 +222,38 @@ public final class CaptureManager {
      * 彻底清除授权状态（令牌 + 投影 + 通知）。供界面「清除授权」或确认失效时调用，
      * 保证令牌与系统通知状态一致，避免「通知在=以为已授权」的误判。
      */
-    public static void clearAuth() {
+    public static void clearAuth(Context ctx) {
         forceStopProjection();
         resultCode = 0;
         resultData = null;
-        L.i("已清除截屏授权状态（含通知）");
+        clearSavedToken(ctx);
+        L.i("已清除截屏授权状态（含通知与持久化令牌）");
     }
 
     /** 按需创建投影：会话保活模式下只创建一次，之后一直复用。 */
+    /** 上一次 getMediaProjection 是否因「令牌彻底失效」失败（区别于系统未就绪等临时问题）。 */
+    private static volatile boolean tokenInvalid = false;
+
+    /** 注册投影回调。handler 必须显式给主线程 Looper，见下方说明。 */
+    private static void attach(final MediaProjection mp) {
+        // 关键：registerCallback 的 handler 不能传 null。
+        // 传 null 时系统内部会 new Handler()（无参）→ 要求当前线程有 Looper。
+        // 截图命令来自 HTTP 线程池线程（无 Looper），会抛
+        // "Can't create handler inside thread ... that has not called Looper.prepare()"，
+        // 导致无 root 设备每次截图都失败。这里显式用主线程 Looper 的 Handler。
+        Handler cbHandler = new Handler(Looper.getMainLooper());
+        mp.registerCallback(new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                super.onStop();
+                if (projection == mp) projection = null;
+                if (!stoppingBySelf) {
+                    L.w("系统已停止屏幕投影（锁屏/被抢占/撤销授权），下次截图需重新点「截屏授权」");
+                }
+            }
+        }, cbHandler);
+    }
+
     private static MediaProjection ensureProjection(Context ctx) {
         if (projection != null) return projection;
         if (resultData == null) return null;
@@ -188,32 +262,20 @@ public final class CaptureManager {
                     ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             final MediaProjection mp = mpm.getMediaProjection(resultCode, resultData);
             if (mp != null) {
-                // 关键：registerCallback 的 handler 不能传 null。
-                // 传 null 时系统内部会 new Handler()（无参）→ 要求当前线程有 Looper。
-                // 截图命令来自 HTTP 线程池线程（无 Looper），会抛
-                // "Can't create handler inside thread ... that has not called Looper.prepare()"，
-                // 导致无 root 设备每次截图都失败。这里显式用主线程 Looper 的 Handler。
-                Handler cbHandler = new Handler(Looper.getMainLooper());
-                mp.registerCallback(new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        super.onStop();
-                        if (projection == mp) projection = null;
-                        if (!stoppingBySelf) {
-                            L.w("系统已停止屏幕投影（锁屏/被抢占/撤销授权），下次截图需重新点「截屏授权」");
-                        }
-                    }
-                }, cbHandler);
+                attach(mp);
                 projection = mp;
+                tokenInvalid = false;
                 L.i("已创建屏幕投影（会话保活，通知常驻）");
             }
-        } catch (Throwable t) {
-            L.e("创建投影失败: " + t + "（保留令牌，截图会回退 screencap 通道，无需重新授权）");
+        } catch (SecurityException se) {
+            // 令牌被系统回收，或 Android 14+ 限制同一 Intent 只能 getMediaProjection 一次
+            tokenInvalid = true;
             projection = null;
-            // 关键：不清令牌。令牌是进程内静态变量，清掉后界面会立刻显示「✗点授权」，
-            // 但重新授权仍是同一个 MediaProjection 通道——若它在电视上本就取不到帧，
-            // 就会陷入「授权→失败→清令牌→再授权」的死循环。截图兜底已改走 screencap，
-            // 不依赖投影，故这里保留令牌即可。
+            L.e("创建投影失败（令牌已失效）: " + se);
+        } catch (Throwable t) {
+            // 区分：这类是临时问题（系统服务未就绪等），令牌要保留，别误删
+            projection = null;
+            L.e("创建投影失败: " + t + "（保留令牌，稍后/重启再试）");
         }
         return projection;
     }
@@ -241,6 +303,7 @@ public final class CaptureManager {
         // 令牌一次性机型：清空旧令牌，强制下次走新授权
         resultData = null;
         resultCode = 0;
+        clearSavedToken(ctx);
     }
 
     /** 界面切换投影模式时调用：切到保活可复用现有投影；切到即停则先停掉。 */
@@ -541,8 +604,25 @@ public final class CaptureManager {
 
     /** 兼容旧调用：投影改为按需创建，此处不再主动建；仅打印授权状态诊断。 */
     public static void restore(Context ctx) {
-        // 令牌是进程内静态变量：服务 START_STICKY 重启后必为空，无法跨进程恢复，
-        // 需重新点「截屏授权」。这里明确记录，避免「通知残留却提示未授权」的困惑。
+        // 令牌持久化（Tasker 同款）：进程重启后先从本地恢复，能复用就不必再点授权。
+        if (!authorized()) {
+            if (loadToken(ctx)) {
+                L.i("发现已保存的截屏授权，尝试重建投影…");
+                MediaProjection mp = ensureProjection(ctx);
+                if (mp != null) {
+                    L.i("截屏授权恢复成功（本次启动无需重新点授权）");
+                } else if (tokenInvalid) {
+                    L.w("保存的授权已失效（系统已回收或系统版本复用限制），需重新点一次「截屏授权」");
+                    clearSavedToken(ctx);
+                    resultCode = 0;
+                    resultData = null;
+                    tokenInvalid = false;
+                } else {
+                    // 系统服务可能尚未就绪（开机自启场景），保留令牌，等首次截图时再试
+                    L.w("暂时无法建立投影（系统可能未就绪），已保留授权，首次截图时重试");
+                }
+            }
+        }
         L.i("截屏授权状态（服务启动）: " + authReason());
     }
 }

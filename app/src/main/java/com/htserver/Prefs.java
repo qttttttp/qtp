@@ -70,4 +70,26 @@ public final class Prefs {
     /** 投影模式 0=会话保活（默认，截图稳定）1=截完即停（通知闪现，需每次重建 token） */
     public static int projectionMode(Context c) { return p(c).getInt(PROJECTION_MODE, 0); }
     public static void setProjectionMode(Context c, int v) { p(c).edit().putInt(PROJECTION_MODE, v).commit(); }
+
+    //------------------------------------------------------------------
+    // 截屏授权令牌持久化（Tasker 同款做法：授权一次，重启后复用）
+    // resultData 里装的是 system_server 侧的 binder 凭据，序列化成 Base64 存起来，
+    // 新进程反序列化后仍指向同一个系统对象，因此不需要重新弹授权框。
+    // Android 14+ 对同一 Intent 复用有限制（会抛 SecurityException），
+    // 届时自动清除并回退到「重新授权 / 无障碍截屏」。
+    //------------------------------------------------------------------
+    private static final String MP_TOKEN_B64 = "mp_token_b64";
+    private static final String MP_TOKEN_CODE = "mp_token_code";
+
+    public static void setMpToken(Context c, int code, String b64) {
+        p(c).edit().putInt(MP_TOKEN_CODE, code).putString(MP_TOKEN_B64, b64).commit();
+    }
+
+    public static int mpTokenCode(Context c) { return p(c).getInt(MP_TOKEN_CODE, 0); }
+
+    public static String mpToken(Context c) { return p(c).getString(MP_TOKEN_B64, null); }
+
+    public static void clearMpToken(Context c) {
+        p(c).edit().remove(MP_TOKEN_CODE).remove(MP_TOKEN_B64).commit();
+    }
 }

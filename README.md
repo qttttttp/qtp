@@ -269,7 +269,7 @@ ht-server-android/
 - **移除授权死循环**（`CaptureManager.java`）：旧版截图失败会执行 `resultData=null; resultCode=0` 清令牌 → 界面立刻显示「✗点授权」→ 用户重新授权 → 仍是同一个取不到帧的 MediaProjection → 又失败又清令牌。现在失败**只停投影、不清令牌**，并靠 screencap 兜底，不再反复要求授权。
 - **截屏按钮状态**（`MainActivity.java`）：screencap 可用时按钮显示「截屏 ✓免授权」，无需再点截屏授权。
 - **收剪贴板前台读**（`MainActivity.java` / `CommandDispatcher.java`）：旧版用 Service context 读系统剪贴板，Android 10+ 判为后台读取而拒绝，导致「App 在前台、剪贴板有内容却读为空」。现优先用 MainActivity 的 Activity context（有窗口焦点时读不受限）+ 多级回退（service 读→发剪贴缓存），并在日志记录每一步（是否有焦点/是否有 clip/来源）。
-- **构建标记自检**：启动日志第一行打印 `======== ht服务端构建 2025-12-10c ========`。**若日志里没有这一行，说明装的是旧 APK，本页所有修复均未生效**——必须重新构建并安装才有用。
+- **构建标记自检**：启动日志第一行打印 `======== ht服务端构建 2025-12-10g ========`。**若日志里没有这一行，说明装的是旧 APK，本页所有修复均未生效**——必须重新构建并安装才有用。
 
 ## 截屏 Handler 崩溃修复（2025-12-10d）
 
@@ -304,5 +304,21 @@ ht-server-android/
   2. 升级 APK 后，请到「设置 → 无障碍」把本服务**关闭再重新开启**，让系统重新读取 `canTakeScreenshot` 配置。
   3. 无障碍截屏同样无法截取 `FLAG_SECURE` 界面（系统限制）。
 - **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10f ========`；能力行新增 `api=33`、`a11y截图(系统支持)=true`；截图日志出现 `内存截图完成(无障碍免授权): <字节数>`，且**不再出现「未授权截屏」**。
+
+## 授权令牌持久化：像 Tasker 一样只点一次（2025-12-10g）
+
+- **参考做法**：Tasker 的「共享屏幕截图」只需授权一次，之后一直可用。它并不是绕过了系统限制，而是**把授权结果存了下来**——`resultData` 里封装的是 system_server 侧的 `IMediaProjection` binder 凭据，不属于本进程对象，序列化保存后新进程反序列化仍指向同一个系统对象。
+- **实现**（`CaptureManager.java` + `Prefs.java`）：
+  - `saveToken()`：`onActivityResult` 成功后，`resultData.writeToParcel()` → `marshall()` → Base64 → 存入 SharedPreferences（同时存 `resultCode`）；
+  - `loadToken()`：服务启动时 `restore()` 读出 Base64 → `unmarshall()` → `Intent.CREATOR.createFromParcel()`，恢复静态令牌并**尝试重建投影**验证有效性；
+  - 验证失败（系统已回收 / Android 14+ 同一 Intent 复用限制）才清除，并提示重新授权一次；
+  - 「截完即停」模式、被拒绝授权、手动清除授权时同步删除持久化令牌。
+- **效果**：覆盖安装、服务重启、进程被回收后，启动日志直接显示 `截屏授权恢复成功（本次启动无需重新点授权）`，**只有首次授权需要点一次**。
+- **限制**：
+  1. **卸载重装**会清除 SharedPreferences，需重新点一次（覆盖安装不影响）；
+  2. **Android 14+** 收紧了规则（同一 Intent 只能 `getMediaProjection` 一次），复用可能抛 `SecurityException`，此时自动回退到重新授权或无障碍截屏；
+  3. 系统主动撤销（锁屏、被其他投屏抢占、设置里撤销）仍会失效，需重新点一次。
+- **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-10g ========`，并出现 `截屏授权已持久化（下次启动免重新授权，令牌 XXX 字节）`；下次重启后出现 `截屏授权恢复成功（本次启动无需重新点授权）`。
+
 
 
