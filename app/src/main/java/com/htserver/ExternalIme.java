@@ -221,25 +221,77 @@ public final class ExternalIme {
     }
 
     /**
-     * 判断文本是否为「网络视频链接」：
-     *  1) 必须以 http:// 或 https:// 开头；
-     *  2) 路径以常见视频扩展名结尾，或命中常见视频站/流媒体关键字（无扩展名 m3u8 等）。
+     * 判断文本是否为「网络视频链接」。
+     *
+     * 视频特征经常不在 URL 结尾，可能在路径中间、查询参数里、甚至被 URLEncode 过，
+     * 所以这里分四类规则并行检查（详见 {@link #matchVideo}）：
+     *   1) 视频扩展名：整条 URL 任意位置出现，且后跟 ? # / & 空格 或到结尾；
+     *   2) 查询参数里的格式线索：format=mp4 / type=video / video/mp4 等；
+     *   3) 视频站点域名：youtube / bilibili / 腾讯 / 芒果 / 抖音 等；
+     *   4) 视频路径特征：/video/ /vod/ /m3u8 /hls/ /live/ 等。
+     * 另外会把 URL 解码后再判断一遍，覆盖「跳转链接把真实视频地址编码在参数里」的情况。
      */
     public static boolean isWebVideo(String s) {
         if (s == null) return false;
         String t = s.trim().toLowerCase();
         if (!(t.startsWith("http://") || t.startsWith("https://"))) return false;
-        String path = t;
-        int q = path.indexOf('?'); if (q >= 0) path = path.substring(0, q);
-        int h = path.indexOf('#'); if (h >= 0) path = path.substring(0, h);
+        if (matchVideo(t)) return true;
+        try {
+            String d = java.net.URLDecoder.decode(t, "UTF-8").toLowerCase();
+            if (!d.equals(t) && matchVideo(d)) return true;
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /** 视频特征匹配主体，t 必须为已转小写的完整 URL。 */
+    private static boolean matchVideo(String t) {
+        // 拆出 host 与 path（含 query），分别用于站点匹配和路径匹配
+        String rest = t.replaceFirst("^https?://", "");
+        int slash = rest.indexOf('/');
+        String host = slash >= 0 ? rest.substring(0, slash) : rest;
+        String tail = slash >= 0 ? rest.substring(slash) : "";
+        int colon = host.indexOf(':');
+        if (colon >= 0) host = host.substring(0, colon);
+
+        // 1) 扩展名出现在任意位置（后跟边界即算，不再要求结尾）
         String[] exts = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".webm", ".m3u8", ".ts",
-                ".rmvb", ".rm", ".wmv", ".mpg", ".mpeg", ".m4v", ".3gp", ".vob", ".m2ts",
-                ".ogv", ".mp3", ".m4a"};
-        for (String e : exts) if (path.endsWith(e)) return true;
-        String[] keys = {"youtube.com/watch", "youtu.be/", "bilibili.com/video", "b23.tv/",
-                "v.qq.com", "youku.com/video", "ixigua.com", "douyin.com/video",
-                "/video/", "m3u8", ".mp4?", ".mkv?"};
-        for (String k : keys) if (t.contains(k)) return true;
+                ".rmvb", ".rm", ".wmv", ".mpg", ".mpeg", ".m4v", ".m4s", ".3gp", ".vob",
+                ".m2ts", ".ogv", ".mp3", ".m4a", ".mpd", ".f4v", ".asf", ".divx"};
+        for (String e : exts) {
+            int idx = t.indexOf(e);
+            while (idx >= 0) {
+                int p = idx + e.length();
+                char after = p < t.length() ? t.charAt(p) : 0;
+                if (after == 0 || after == '?' || after == '#' || after == '/'
+                        || after == '&' || after == ' ' || after == '"' || after == '\'') return true;
+                idx = t.indexOf(e, idx + 1);
+            }
+        }
+
+        // 2) 查询参数里的格式线索（特征不在结尾的典型场景）
+        String[] qHints = {"format=mp4", "format=m3u8", "format=flv", "fmt=mp4", "fmt=m3u8",
+                "type=video", "type=mp4", "type=m3u8", "ext=mp4", "ext=m3u8", "ext=flv",
+                "video/mp4", "video/mp2t", "video/x-flv", "application/vnd.apple.mpegurl",
+                "isvideo=1", "videotype=", "mediatype=video", "contenttype=video"};
+        for (String k : qHints) if (t.contains(k)) return true;
+
+        // 3) 视频站点域名（网页型链接没有扩展名，只能靠域名）
+        String[] sites = {"youtube.com", "youtu.be", "bilibili.com", "b23.tv", "acfun.cn",
+                "v.qq.com", "youku.com", "iqiyi.com", "qiyi.com", "mgtv.com", "sohu.com",
+                "letv.com", "pptv.com", "1905.com", "ixigua.com", "douyin.com", "tiktok.com",
+                "kuaishou.com", "huoshan.com", "vimeo.com", "dailymotion.com", "twitch.tv",
+                "netflix.com", "hulu.com", "disneyplus.com", "primevideo.com", "nicovideo.jp",
+                "niconico.jp", "cctv.com", "cntv.cn", "m3u8", "video."};
+        for (String k : sites) if (host.contains(k)) return true;
+
+        // 4) 路径特征（任意位置，带边界避免误伤 playlist / player 之类）
+        String[] paths = {"/video/", "/video?", "/vod/", "/play/", "/movie/", "/film/",
+                "/watch", "/live/", "/stream/", "/m3u8", "/hls/", "/dash/", "/embed/",
+                "/episode/", "/tv/", "/v/", "/mp4/", "/flv/", "/getvideo", "/videoplay",
+                "m3u8", ".mpd", "manifest.mpd"};
+        for (String k : paths) if (tail.contains(k)) return true;
+
         return false;
     }
 }

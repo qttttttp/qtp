@@ -948,3 +948,19 @@ Pro 版把包名换成 `com.mxtech.videoplayer.pro`。`%TEXT%` 会被替换为�
 
 **验证方法**：日志首行 `2025-12-11j`；在手机复制 `https://.../xx.mp4` 点「发剪贴」，
 电视端日志出现 `剪贴板视频链接自动播放: 已发出广播` 且 MX Player 弹出播放。
+
+## 视频链接匹配规则扩展（2025-12-11k）
+
+上一版 `isWebVideo()` 只看「去掉查询参数后、路径**结尾**的扩展名」+ 几个固定关键字，
+漏掉大量特征不在结尾的链接。本版改为四类规则并行 + URL 解码重试：
+
+| 规则 | 说明 | 例子 |
+|---|---|---|
+| 扩展名任意位置 | `.mp4/.mkv/.m3u8/.ts/...` 出现在 URL 任意处，后跟 `? # / & 空格` 或到结尾即可 | `https://cdn/x/get/a.mp4/seg1?t=1` |
+| 查询参数格式线索 | `format=mp4`、`type=video`、`video/mp4`、`application/vnd.apple.mpegurl` 等 | `https://api/x/play?id=1&format=mp4` |
+| 视频站点域名 | youtube / bilibili / 腾讯 / 优酷 / 爱奇艺 / 芒果 / 抖音 / Vimeo / Twitch / Netflix 等 30+ | `https://b23.tv/abc` |
+| 路径特征 | `/video/ /vod/ /play/ /movie/ /watch /live/ /m3u8 /hls/ /embed/ /v/` 等 | `https://x/vod/play/9988.html` |
+| 解码重试 | 把 URL 解码后再跑一遍，覆盖真实视频地址被 URLEncode 塞进参数的情况 | `...?url=https%3A%2F%2Fcdn%2Fa.mp4` |
+
+仍要求以 `http://` 或 `https://` 开头；普通网页（news/123.html、user/profile）不误判。
+改的是服务端 `ExternalIme.isWebVideo()`，生效点仍是「发剪贴」后的自动播放。
