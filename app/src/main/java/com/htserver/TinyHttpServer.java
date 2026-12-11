@@ -48,13 +48,14 @@ public abstract class TinyHttpServer {
     }
 
     public void stop() {
+        boolean was = running;
         running = false;
         try {
             if (serverSocket != null) serverSocket.close();
         } catch (IOException ignored) {
         }
         if (pool != null) pool.shutdownNow();
-        L.i("HTTP 服务已停止 :" + port);
+        if (was) L.i("HTTP 服务已停止 :" + port);
     }
 
     private class AcceptLoop implements Runnable {

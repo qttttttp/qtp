@@ -26,12 +26,11 @@ import java.nio.ByteBuffer;
 /**
  * MediaProjection 截屏（API 21+，无需 root）。
  *
- * 两种投影模式（Prefs.projectionMode）：
- *  0 = 会话保活（默认，稳定）：拿到授权后保持投影会话存活，反复复用同一个投影截图。
- *      适合 MIUI 等「token 一次性」机型——一旦 stop() 就再也用旧 token 重建不了，会像日志里
- *      那样「截一次成功、之后全失败」。代价：共享屏幕通知常驻（系统级，无法隐藏）。
- *  1 = 截完即停：每次截完 stop 投影，通知只闪一下；但 token 一次性机型每次截图前需重新授权。
- *      root 或已 appops allow 时授权框会自动通过，用户无感。
+ * 投影策略：固定「会话保活」，不再提供「截完即停」。
+ * 拿到一次授权后保持投影会话存活，反复复用同一个投影截图——MIUI / 华为等「token 一次性」机型
+ * 一旦 stop() 就再也用旧 token 重建不了，表现为「截一次成功、之后全失败」。
+ * 代价是共享屏幕通知常驻（系统级，无法隐藏）；换来的是一劳永逸，用户不必每次截图重新授权。
+ * 授权在 App 打开时自动弹出一次（见 MainActivity.autoAskCapture）。
  *
  * 免授权弹窗：Tasker 用 `appops set <pkg> PROJECT_MEDIA allow`。有 root 时本类自动执行；
  * 无 root 时用户可在电脑执行一次：adb shell appops set com.htserver PROJECT_MEDIA allow。
@@ -103,9 +102,14 @@ public final class CaptureManager {
     }
 
     /** 由 MainActivity 按钮触发，弹出系统授权框（有 root 时先自动 appops 免弹窗）。 */
-    public static void requestPermission(Activity activity, int requestCode) {
+    public static void requestPermission(final Activity activity, int requestCode) {
         if (Build.VERSION.SDK_INT < 21) return;
-        grantProjectMediaByRoot(activity.getApplicationContext());
+        // root 下先 appops 免弹窗，但 Shell.hasRoot()/exec 可能阻塞数秒（无 root 时 su 探测要等超时），
+        // 放后台执行，主线程立刻弹授权框——否则自动申请会把主线程卡住，触发系统 App Freeze。
+        final Context app = activity.getApplicationContext();
+        new Thread(new Runnable() {
+            public void run() { grantProjectMediaByRoot(app); }
+        }, "ht-appops").start();
         MediaProjectionManager mpm = (MediaProjectionManager)
                 activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         activity.startActivityForResult(mpm.createScreenCaptureIntent(), requestCode);
@@ -264,28 +268,6 @@ public final class CaptureManager {
         }
     }
 
-    /** 截完即停模式：只停投影让通知消失（下次截图需重新授权）。 */
-    private static void stopAfterCapture(Context ctx) {
-        if (Prefs.projectionMode(ctx) != 1) return; // 默认保活模式不动
-        // 停投影但保留令牌：appops allow / root 下重新授权会自动通过
-        stoppingBySelf = true;
-        try { if (projection != null) projection.stop(); } catch (Throwable ignored) {}
-        projection = null;
-        stoppingBySelf = false;
-        L.i("截完即停：共享屏幕通知已消失（下次截图将尝试重新授权）");
-        // 令牌一次性机型：清空旧令牌，强制下次走新授权
-        resultData = null;
-        resultCode = 0;
-        clearSavedToken(ctx);
-    }
-
-    /** 界面切换投影模式时调用：切到保活可复用现有投影；切到即停则先停掉。 */
-    public static void onModeChanged(Context ctx) {
-        if (Prefs.projectionMode(ctx) == 1) {
-            stopAfterCapture(ctx);
-        }
-    }
-
     /**
      * 截屏并保存到 outFile。返回是否成功。
      */
@@ -399,7 +381,6 @@ public final class CaptureManager {
                 }
             }
             boolean ok = outFile.exists() && outFile.length() > 64;
-            stopAfterCapture(ctx);
             return ok;
         } catch (Throwable t) {
             L.e("截屏失败: " + t);
@@ -527,7 +508,6 @@ public final class CaptureManager {
                 }
             }
             boolean got = result[0] != null && result[0].length > 64;
-            stopAfterCapture(ctx);
             if (!got) L.w("captureBytes 未拿到图像帧（投影可能被系统停止或合成超时）");
             return got ? result[0] : null;
         } catch (Throwable t) {

@@ -73,15 +73,46 @@ public class MainActivity extends Activity {
     private Button modeBtn;
     private Button a11yBtn;
     private Button captureBtn;
-    private Button projectionBtn;
     private Button imeBtn;
     private Button channelBtn;
     private final Handler handler = new Handler();
+
+    /** 本次进程是否已经自动弹过截屏授权框：避免每次回到界面都弹一次骚扰。 */
+    private static boolean autoAskDone = false;
+    private int autoAskTries = 0;
 
     private final Runnable tick = new Runnable() {
         public void run() {
             refresh();
             handler.postDelayed(this, 1000);
+        }
+    };
+
+    /**
+     * 打开 App 时自动申请一次截屏授权。
+     * 只在「确实没有别的截图通道」时才弹：
+     *   - 已有 MediaProjection 令牌 → 不弹
+     *   - screencap 可用（root / shell）→ 不弹
+     *   - 无障碍截图可用（Android 11+ 且服务已连接）→ 不弹
+     * 否则安卓 9 这类设备没有任何截图通道，必须用户点一次授权，所以主动弹，省得用户找按钮。
+     */
+    private final Runnable autoAsk = new Runnable() {
+        public void run() {
+            if (autoAskDone) return;
+            HtService s = HtService.instance;
+            RootEnv e = s == null ? null : s.env;
+            if (e == null && autoAskTries++ < 30) {  // 能力检测在后台线程，最多等约 12 秒
+                handler.postDelayed(this, 400);
+                return;
+            }
+            autoAskDone = true;
+            if (CaptureManager.authorized()) return;
+            if (e != null && e.screencap) return;
+            if (HtAccessibility.canShot()) return;
+            // Android 11+ 且无障碍已勾选：无障碍截图迟早可用，不必占用投影通知
+            if (e != null && e.a11y && android.os.Build.VERSION.SDK_INT >= 30) return;
+            L.i("自动申请截屏授权（当前无其他可用截图通道）");
+            requestCapture(true);
         }
     };
 
@@ -92,10 +123,13 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(12);
+        int pad = dp(8);
         root.setPadding(pad, pad, pad, pad);
 
-        // 1) 引擎模式（整行）
+        // 1) 状态与授权：引擎 / 无障碍 / 截屏（三等分）
+        //    「投影保活」开关已移除：投影固定会话保活，不再有「截完即停」模式，
+        //    少一个开关、少一行按钮，把高度让给日志区。
+        LinearLayout auth = row();
         modeBtn = mkBtn();
         modeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -105,40 +139,20 @@ public class MainActivity extends Activity {
                 refresh();
             }
         });
-        root.addView(modeBtn, rowFull());
-
-        // 2) 授权区：无障碍 / 截屏授权 / 投影模式（三等分）
-        LinearLayout auth = row();
         a11yBtn = mkBtn();
         a11yBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { openAccessibility(); }
         });
         captureBtn = mkBtn();
         captureBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (android.os.Build.VERSION.SDK_INT < 21) {
-                    toast("截图授权需安卓 5.0+");
-                    return;
-                }
-                CaptureManager.requestPermission(MainActivity.this, REQ_CAPTURE);
-            }
+            public void onClick(View v) { requestCapture(false); }
         });
-        projectionBtn = mkBtn();
-        projectionBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                int m = (Prefs.projectionMode(MainActivity.this) + 1) % 2;
-                Prefs.setProjectionMode(MainActivity.this, m);
-                CaptureManager.onModeChanged(MainActivity.this);
-                refresh();
-                toast("截图模式：" + projectionName(m) + (m == 0 ? "（通知常驻，截图稳）" : "（通知闪现，需重新授权）"));
-            }
-        });
+        auth.addView(modeBtn, cell());
         auth.addView(a11yBtn, cell());
         auth.addView(captureBtn, cell());
-        auth.addView(projectionBtn, cell());
         root.addView(auth, rowFull());
 
-        // 3) 输入法 / 输入通道（两等分）
+        // 2) 输入：输入法 / 通道 / 广播协议（三等分）
         LinearLayout imeRow = row();
         imeBtn = mkBtn();
         imeBtn.setOnClickListener(new View.OnClickListener() {
@@ -162,39 +176,34 @@ public class MainActivity extends Activity {
                 toast("输入通道：" + channelName(c));
             }
         });
-        imeRow.addView(imeBtn, cell());
-        imeRow.addView(channelBtn, cell());
-        root.addView(imeRow, rowFull());
-
-        // 4) 编辑广播协议（整行）
         Button extImeBtn = mkBtn();
-        extImeBtn.setText("编辑第三方广播协议（Trime 等）");
+        extImeBtn.setText("广播协议");
         extImeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showExtImeDialog(); }
         });
-        root.addView(extImeBtn, rowFull());
+        imeRow.addView(imeBtn, cell());
+        imeRow.addView(channelBtn, cell());
+        imeRow.addView(extImeBtn, cell());
+        root.addView(imeRow, rowFull());
 
-        // 5) 端口（两等分）
+        // 3) 端口：命令 / 图片 / 保存（三等分）
+        //    两个端口填相同数字 = 单端口模式（命令与图片共用一条连接、一个监听端口），
+        //    适合路由器/防火墙只放行一个端口，或想少记一个端口的场景。
         LinearLayout ports = row();
         cmdPortEt = new EditText(this);
         cmdPortEt.setInputType(InputType.TYPE_CLASS_NUMBER);
         cmdPortEt.setHint("命令端口");
         cmdPortEt.setGravity(Gravity.CENTER);
-        cmdPortEt.setTextSize(14);
+        cmdPortEt.setTextSize(13);
         cmdPortEt.setText(String.valueOf(Prefs.cmdPort(this)));
         imgPortEt = new EditText(this);
         imgPortEt.setInputType(InputType.TYPE_CLASS_NUMBER);
         imgPortEt.setHint("图片端口");
         imgPortEt.setGravity(Gravity.CENTER);
-        imgPortEt.setTextSize(14);
+        imgPortEt.setTextSize(13);
         imgPortEt.setText(String.valueOf(Prefs.imgPort(this)));
-        ports.addView(cmdPortEt, cell());
-        ports.addView(imgPortEt, cell());
-        root.addView(ports, rowFull());
-
-        // 6) 保存端口（整行）
         Button save = mkBtn();
-        save.setText("保存端口并重启");
+        save.setText("保存端口");
         save.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 try {
@@ -204,15 +213,20 @@ public class MainActivity extends Activity {
                     Prefs.setPorts(MainActivity.this, cp, ip);
                     if (HtService.instance != null) HtService.instance.restartServers();
                     else HtService.start(MainActivity.this);
-                    toast("端口已保存");
+                    toast(cp == ip
+                            ? "已保存：单端口模式，命令与图片共用 " + cp
+                            : "端口已保存（命令 " + cp + " / 图片 " + ip + "）");
                 } catch (Exception e) {
                     toast("端口号无效（1-65535）");
                 }
             }
         });
-        root.addView(save, rowFull());
+        ports.addView(cmdPortEt, cell());
+        ports.addView(imgPortEt, cell());
+        ports.addView(save, cell());
+        root.addView(ports, rowFull());
 
-        // 7) 运维：重新检测 / 重启服务 / 停止服务（三等分）
+        // 4) 运维：重新检测 / 重启服务 / 停止服务（三等分）
         LinearLayout ops = row();
         Button detect = mkBtn();
         detect.setText("重新检测");
@@ -240,17 +254,13 @@ public class MainActivity extends Activity {
         ops.addView(stop, cell());
         root.addView(ops, rowFull());
 
-        // 7.5) 权限设置：直达本应用详情页，开启「后台弹出界面/自启动/关联启动」，
-        //       解决 MIUI 等 ROM 拦截后台启动应用导致「应用开」无效的问题
+        // 5) 底栏：权限设置 / 复制日志 / 清除日志（三等分）
+        LinearLayout bottom = row();
         Button permBtn = mkBtn();
-        permBtn.setText("权限设置（后台弹窗/自启动）");
+        permBtn.setText("权限/自启动");
         permBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { openAppDetails(); }
         });
-        root.addView(permBtn, rowFull());
-
-        // 8) 日志按钮：复制 / 清除（两等分）
-        LinearLayout logBar = row();
         Button copyLogBtn = mkBtn();
         copyLogBtn.setText("复制日志");
         copyLogBtn.setOnClickListener(new View.OnClickListener() {
@@ -265,18 +275,18 @@ public class MainActivity extends Activity {
                 toast("日志已清除");
             }
         });
-        logBar.addView(copyLogBtn, cell());
-        logBar.addView(clearLogBtn, cell());
-        root.addView(logBar, rowFull());
+        bottom.addView(permBtn, cell());
+        bottom.addView(copyLogBtn, cell());
+        bottom.addView(clearLogBtn, cell());
+        root.addView(bottom, rowFull());
 
-        // 9) 日志区（占满剩余高度）
+        // 6) 日志区（占满剩余高度）
         log = new TextView(this);
         log.setTextSize(11);
         log.setTextIsSelectable(true);
         ScrollView sv = new ScrollView(this);
         sv.addView(log, new ScrollView.LayoutParams(-1, -2));
         root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
-
         setContentView(root);
         HtService.start(this);
         refresh();
@@ -308,7 +318,9 @@ public class MainActivity extends Activity {
                     }
                 }).start();
             } else {
-                toast("截屏授权被拒绝");
+                // 用户这次没给：本进程内不再自动弹，避免反复骚扰；需要时点「截屏 点授权」重试
+                autoAskDone = true;
+                toast("已取消截屏授权（可点「截屏 点授权」重试）");
             }
         }
     }
@@ -321,10 +333,6 @@ public class MainActivity extends Activity {
 
     private static String modeName(int m) {
         return m == 1 ? "仅 root" : (m == 2 ? "仅无障碍" : "自动");
-    }
-
-    private static String projectionName(int m) {
-        return m == 1 ? "截完即停" : "会话保活";
     }
 
     private static String channelName(int c) {
@@ -384,6 +392,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(autoAsk);
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -392,6 +401,28 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
+        // 等界面可见、服务把能力检测跑完再决定是否自动申请截屏授权
+        handler.removeCallbacks(autoAsk);
+        handler.postDelayed(autoAsk, 600);
+    }
+
+    /** 申请截屏授权（auto=true 表示界面自动发起，失败提示要更克制）。 */
+    private void requestCapture(boolean auto) {
+        if (android.os.Build.VERSION.SDK_INT < 21) {
+            if (!auto) toast("截图授权需安卓 5.0+");
+            return;
+        }
+        if (CaptureManager.authorized()) {
+            if (!auto) toast("已授权，可直接截图");
+            return;
+        }
+        try {
+            if (!auto) L.i("手动申请截屏授权");
+            CaptureManager.requestPermission(this, REQ_CAPTURE);
+        } catch (Throwable t) {
+            L.e("申请截屏授权失败: " + t);
+            if (!auto) toast("无法弹出授权框：" + t);
+        }
     }
 
     /** 把所有状态刷新到对应按钮上（无独立状态文本区）。 */
@@ -399,21 +430,19 @@ public class MainActivity extends Activity {
         HtService s = HtService.instance;
         RootEnv e = s != null ? s.env : null;
 
-        modeBtn.setText("引擎：" + modeName(Prefs.mode(this))
-                + (e != null && e.root ? " · root" : " · 无root"));
+        // 按钮宽度只有约 1/3 屏，文案要短，否则会被截断成省略号
+        modeBtn.setText("引擎 " + modeName(Prefs.mode(this))
+                + (e != null && e.root ? "·R" : ""));
 
         boolean a11y = e != null && e.a11y;
-        a11yBtn.setText("无障碍 " + (a11y ? "✓已开启" : "✗点开启"));
+        a11yBtn.setText("无障碍 " + (a11y ? "✓已开" : "✗点开"));
 
-        // 截图现在优先走本地 screencap（无需 MediaProjection 授权）：
-        // 若 screencap 命令可用，直接显示「免授权」，避免用户反复点「截屏授权」。
-        // 只有 screencap 不可用时才显示投影授权状态。
+        // 截图优先走本地 screencap（无需 MediaProjection 授权）；不可用时才看投影令牌。
         boolean scReady = e != null && e.screencap;
         boolean proj = CaptureManager.authorized();
         if (scReady) captureBtn.setText("截屏 ✓免授权");
-        else captureBtn.setText("截屏 " + (proj ? "✓已授权" : "✗点授权"));
-
-        projectionBtn.setText("投影 " + projectionName(Prefs.projectionMode(this)));
+        else if (proj) captureBtn.setText("截屏 ✓已授权");
+        else captureBtn.setText("截屏 ✗点授权");
 
         imeBtn.setText("输入法 " + (HtIme.isCurrent(this) ? "✓当前" : "点设置"));
 
@@ -501,14 +530,19 @@ public class MainActivity extends Activity {
 
     private Button mkBtn() {
         Button b = new Button(this);
-        b.setTextSize(12.5f);
-        b.setMinimumHeight(dp(42));
+        b.setTextSize(12f);
+        // 压缩上下留白：Button 默认 style 自带较大的 minHeight 与内边距，
+        // 9 行按钮时日志区被挤到只剩几行，这里统一收窄。
+        b.setMinimumHeight(dp(30));
+        b.setMinHeight(dp(30));
+        b.setMinimumWidth(0);
+        b.setPadding(dp(2), 0, dp(2), 0);
         return b;
     }
 
-    /** 一行容器在父布局中的参数：满宽、固定高度、统一下边距。 */
+    /** 一行容器在父布局中的参数：满宽、固定高度、统一下边距（由 44/6 收窄到 36/4）。 */
     private LinearLayout.LayoutParams rowFull() {
-        return lp(-1, dp(44), 0, 0, 0, dp(6));
+        return lp(-1, dp(36), 0, 0, 0, dp(4));
     }
 
     private LinearLayout row() {
