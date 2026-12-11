@@ -100,6 +100,8 @@ public final class CommandDispatcher {
             if ("切换输入法".equals(name)) return doSwitchIme(arg);
             if ("发剪贴".equals(name)) return doSetClip(arg);
             if ("收剪贴".equals(name)) return doGetClip();
+            if ("亮屏".equals(name)) return noRoot.wakeScreen();
+            if ("媒体".equals(name)) return MediaControl.command(ctx, arg);
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);

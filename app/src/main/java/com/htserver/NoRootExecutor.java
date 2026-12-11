@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.KeyEvent;
 
@@ -54,9 +55,12 @@ public final class NoRootExecutor {
             String digit = String.valueOf((char) ('0' + (kc - KeyEvent.KEYCODE_0)));
             return sendByChannel(digit, true);
         }
-        // 媒体键
+        // 媒体键：先走 MediaSession（OK影视/FongMi 的播放会话，无需 root），
+        // 拿不到会话再退回 AudioManager.dispatchMediaKeyEvent（多数机型上受签名权限限制）。
         int media = mediaKeycode(kc);
         if (media > 0) {
+            String viaSession = MediaControl.handleKey(ctx, media);
+            if (viaSession != null) return viaSession;
             return dispatchMedia(media);
         }
         // 音量 / 静音
@@ -143,11 +147,56 @@ public final class NoRootExecutor {
         }
     }
 
+    /**
+     * 亮屏（黑屏/待机后把屏幕叫醒）。
+     *
+     * 三层手段，逐级兜底：
+     *  1) WakeLock(ACQUIRE_CAUSES_WAKEUP)：Tasker 的 "Turn On" 就是这个原理，不需要 root；
+     *  2) 启动透明 WakeActivity 并 setTurnScreenOn：部分电视只点背光不出画面，需要前台 Activity；
+     *  3) 返回明确提示，让用户知道这台设备可能需要按物理键。
+     */
+    public String wakeScreen() {
+        boolean interactive = true;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                interactive = pm.isInteractive();
+                if (!interactive) {
+                    PowerManager.WakeLock wl = pm.newWakeLock(
+                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                    | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                    | PowerManager.ON_AFTER_RELEASE, "htserver:wake");
+                    wl.setReferenceCounted(false);
+                    wl.acquire(4000);   // 4 秒后自动释放，不会长期占着屏幕
+                    L.i("亮屏：已申请唤醒锁(ACQUIRE_CAUSES_WAKEUP)");
+                }
+            }
+        } catch (Throwable t) {
+            L.w("亮屏：唤醒锁失败 " + t);
+        }
+        boolean started = false;
+        try {
+            Intent i = new Intent(ctx, WakeActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+            ctx.startActivity(i);
+            started = true;
+        } catch (Throwable t) {
+            L.w("亮屏：启动亮屏页失败（可能被后台启动限制拦截） " + t);
+        }
+        if (interactive && !started) return "OK(屏幕已亮)";
+        return started ? "OK(亮屏)" : "ERR: 亮屏失败（系统限制了后台启动，请点亮一次电视）";
+    }
+
     private String dispatchMedia(int keycode) {
         try {
             am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keycode));
             am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keycode));
             return "OK(媒体键" + keycode + ")";
+        } catch (SecurityException se) {
+            return "ERR: 媒体键被系统拒绝（缺通知使用权）。请在电视上打开 ht服务端 →「权限/自启动」→ 通知使用权，"
+                    + "之后快进/暂停会走播放器会话直接控制";
         } catch (Throwable t) {
             return "ERR: 媒体键发送失败 " + t;
         }

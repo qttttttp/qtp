@@ -708,3 +708,93 @@ E 内存截屏失败: java.lang.IllegalStateException: Image is already closed
 **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-11d ========`，
 并出现 `已持有 CPU / WiFi 唤醒锁（减少休眠断连）`、`端口巡检已启动（15 秒一次，休眠断连后自动重建）`。
 授权后不应再看到 `Image is already closed` 的 E 行。
+## 媒体会话控制播放器 + 亮屏（2025-12-11e）
+
+### 一、OK影视（FongMi）点播时遥控器到底怎么操作
+
+按 FongMi/TV `fongmi` 分支源码（`ui/activity/PlaybackActivity.java`、`playback/PlaybackAction.java`、
+`service/PlaybackService.java`）核对，点播全屏时的键位如下：
+
+| 遥控器按键 | 实际动作 | 源码依据 |
+|---|---|---|
+| **左 / 右** | 快退 / 快进 **10 秒**，连按累加，松手才真正 seek | `seekTo(deltaMs)`，步长 10s |
+| **OK（DPAD_CENTER）** | 播放 / 暂停；加载失败时重新加载 | `togglePlay` |
+| **上 / 下** | 呼出播放控制栏（选集、线路、**倍速**、字幕、音轨、弹幕） | 控制栏可见性 |
+| **长按上** | **临时倍速 2.0x**，松手恢复 | `PlaybackAction.startSpeedPress()`，`SpeedSetting.getLongPress()` |
+| **菜单 / 长按菜单** | 显示 / 隐藏控制栏；长按菜单是更多设置 | — |
+| **媒体键（快进/快退）** | 与左右键同义 | `KEYCODE_MEDIA_FAST_FORWARD` / `REWIND` |
+
+**关于亮度**：源码里 `PlayerSetting` 只有引擎、解码、缩放、画面比例、缓冲区，**没有亮度项**；
+OK影视 也不接管系统亮度。也就是说「亮度」在这类播放器里不存在遥控器入口——
+它要么是电视本机的图像设置，要么是盒子系统的屏幕亮度，App 无法介入。
+
+**关于声音**：走系统音量（`AudioManager`），不是播放器内部音量。
+
+### 二、无 root 怎么让 ht 遥控发出这些操作
+
+| 通道 | 能做什么 | 前提 |
+|---|---|---|
+| **MediaSession（本版新增，推荐）** | 播放/暂停、快进/快退（精确 10s）、上一集/下一集、倍速、音量 | 电视上开一次「通知使用权」 |
+| 按键注入 | 100% 等价遥控器（含控制栏导航） | **root** 或网络 ADB |
+| 无障碍 | 只能点有焦点节点的 UI；播放器全屏画布**无效** | 无障碍已开 |
+
+为什么 MediaSession 可行：OK影视 的 `PlaybackService` 是 `MediaLibraryService`，
+`android:exported="true"`，播放时会在系统里注册一个 `MediaSession`。
+拿到它的 `MediaController` 后，`play/pause/seekTo/skipToNext` 全是标准 API——
+**不需要 INJECT_EVENTS，也不需要无障碍**。唯一门槛是读取会话列表需要「通知使用权」：
+`MediaSessionManager.getActiveSessions()` 要求调用方是已启用的 `NotificationListenerService`。
+
+开启路径：电视上打开 ht服务端 →「权限/自启动」→ **通知使用权** → 找到「ht服务端」打开。
+（系统设置里通常是：设置 → 应用 → 特殊应用权限 → 通知使用权。）
+
+### 三、新增命令
+
+| 命令 | 作用 | 备注 |
+|---|---|---|
+| `~媒体~status` | 返回当前会话：包名、播放状态、位置/时长、倍速 | 排障用 |
+| `~媒体~play` / `pause` / `toggle` | 播放 / 暂停 / 切换 | 走 MediaSession |
+| `~媒体~fwd10` / `back10` | 快进 / 快退 10 秒（数字可改，如 `fwd30`） | 与 OK影视 左右键同义 |
+| `~媒体~next` / `prev` | 下一集 / 上一集 | `skipToNext/Previous` |
+| `~媒体~speed` | 倍速循环 1 → 1.25 → 1.5 → 2 → 1 | FongMi 自定义命令「包名 + `.speed`」（11f 起按会话包名推导并读回校验） |
+| `~媒体~vol+` / `vol-` | 媒体音量 ±1 | `AudioManager`，无需任何权限 |
+| `~亮屏~` | 点亮屏幕 | 见下 |
+
+**媒体键自动接管**：客户端原有的「快退 / 快进 / 播放暂停 / 上一个 / 下一个」按钮不用改，
+服务端 `NoRootExecutor.key()` 会先尝试 MediaSession，成功就用会话控制，
+拿不到会话才退回 `AudioManager.dispatchMediaKeyEvent`。
+
+### 四、亮屏（`~亮屏~`）
+
+Tasker 的 "Turn On" 在无 root 下就是两条路：`WakeLock(ACQUIRE_CAUSES_WAKEUP)`，
+或者有 shell/ADB 时发 `KEYCODE_POWER(26)`。本版按前者实现，并加了电视场景的兜底：
+
+1. `SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP | ON_AFTER_RELEASE`，持 4 秒自动释放；
+2. 启动全透明 `WakeActivity`（`setTurnScreenOn(true)` + `setShowWhenLocked(true)`），600ms 后自毁——
+   部分盒子只点背光不出 HDMI 画面，必须有 Activity 到前台才算真亮屏；
+3. 被 Android 10+ 后台启动限制拦截时返回明确 ERR，提示手动点亮一次。
+
+ADB 模式下客户端直接发 `KEYCODE_WAKEUP(224)`，不经过服务端。
+
+**验证方法**：启动日志第一行为 `======== ht服务端构建 2025-12-11f ========`；
+开通知使用权后日志出现 `通知使用权已连接（可用媒体会话控制播放器）`；
+播放中点「快进」，服务端日志应为 `POST k=~按键~Media Fast Forward -> OK(快进 10s → …s)`。
+
+### 五、11f 补充：倍速命令名按会话包名推导（2025-12-11f）
+
+FongMi 源码里倍速命令是 `BuildConfig.APPLICATION_ID + ".speed"`（`PlaybackService.java`：
+`COMMAND_SPEED`），官方包 `com.fongmi.android.tv` 对应 `com.fongmi.android.tv.speed`。
+但 OK影视 等二改版的 `applicationId` 会被改成自己的，写死官方字符串在这些版本上会被
+`onCustomCommand` 直接忽略、界面毫无反应。
+
+11f 改成 `mc.getPackageName() + ".speed"`，并且发完等 250ms **读回 `getPlaybackSpeed()`**：
+
+- 值变了 → `OK(倍速 1.25x)`，客户端提示栏直接显示新倍速；
+- 值没变 → `ERR: 播放器没有响应倍速命令（<包名> 不支持 <动作名>）`，提示改用控制栏，
+  不再假装成功。
+
+顺带确认了源码里的倍速循环：`speed < 1 ? 1 : speed < 1.25 ? 1.25 : speed < 1.5 ? 1.5 : speed < 2 ? 2 : 1`，
+与按键「长按暂停」一次一跳完全对应；长按「上」临时 2 倍是另一条路径
+（`PlayerManager.setSpeed(getSpeed() == 1 ? SpeedSetting.getLongPress() : 1)`）。
+
+**验证方法**：日志首行为 `2025-12-11f`；播放中长按「暂停」，提示栏出现 `OK(倍速 1.25x)`；
+若出现 `ERR: 播放器没有响应倍速命令`，说明该版本没暴露这条命令，用控制栏里的倍速项。

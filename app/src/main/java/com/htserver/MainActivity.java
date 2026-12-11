@@ -261,7 +261,7 @@ public class MainActivity extends Activity {
         Button permBtn = mkBtn();
         permBtn.setText("权限/自启动");
         permBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { openAppDetails(); }
+            public void onClick(View v) { showPermMenu(); }
         });
         Button copyLogBtn = mkBtn();
         copyLogBtn.setText("复制日志");
@@ -495,6 +495,42 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
         toast(opened ? "请开启「ht 服务端无障碍」" : "无法打开无障碍设置");
+    }
+
+    /** 权限入口：应用详情（保活）与通知使用权（控制播放器）都在这一处，不额外占一行按钮。 */
+    private void showPermMenu() {
+        final String[] items = {
+                "应用详情（自启动 / 后台弹窗 / 省电）",
+                "通知使用权（用会话控制 OK影视 播放）",
+                "无障碍设置"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("权限设置")
+                .setItems(items, new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        if (which == 0) openAppDetails();
+                        else if (which == 1) openNotificationAccess();
+                        else openAccessibility();
+                    }
+                })
+                .show();
+    }
+
+    /** 打开「通知使用权」列表：开启后服务端才能拿到 MediaSession 控制播放。 */
+    private void openNotificationAccess() {
+        try {
+            Intent i;
+            if (android.os.Build.VERSION.SDK_INT >= 22) {
+                i = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+            } else {
+                i = new Intent("android.settings.ACTION_SECURITY_SETTINGS");
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            toast("请开启「ht服务端」的通知使用权（用于控制播放器）");
+        } catch (Throwable t) {
+            toast("无法打开通知使用权设置：" + t);
+        }
     }
 
     /**

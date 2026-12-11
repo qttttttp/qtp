@@ -32,6 +32,26 @@
 
         <service android:name=".HtService" android:exported="false" />
 
+        <!-- 亮屏：透明 Activity，让屏幕从待机/黑屏真正亮起（配合 WakeLock 使用） -->
+        <activity
+            android:name=".WakeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 通知使用权：仅用于获得 MediaSessionManager.getActiveSessions() 的调用资格，
+             从而直接控制 OK影视/FongMi 的播放（播放暂停/快进快退/上下集/倍速），无需 root -->
+        <service
+            android:name=".HtNotificationListener"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- 内置输入法：数字键/文字走 InputConnection 上屏，无 root 免 adb -->
         <service
             android:name=".HtIme"
