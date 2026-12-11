@@ -2,6 +2,11 @@ package com.htserver;
 
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.SearchManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -11,6 +16,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.KeyEvent;
@@ -77,12 +84,44 @@ public final class NoRootExecutor {
             if (s.equals("关机")) {
                 return powerMenu();
             }
-            if (s.equals("全屏")) {
-                return "ERR: 全屏键需要系统级按键注入，无 root 不支持；可用「取点」点击全屏按钮代替";
-            }
         }
         if (kc == 4) return global(1, "返回");       // BACK
         if (kc == 187 || kc == 82) return global(3, "菜单/最近任务"); // RECENTS
+
+        // 全屏：无 root 无法实现系统级 KEYCODE_TV 注入，改用无障碍的重放手段：
+        //   ① 按文案点播放器内的「全屏/退出全屏」按钮；② 双击画面中心（多数播放器双击切换全屏）。
+        if (kc == KeyEvent.KEYCODE_TV || (s != null && s.equals("全屏"))) {
+            HtAccessibility a = HtAccessibility.get();
+            if (a == null) return "ERR: 全屏需要无障碍服务；请在电视端 ht服务端 →「权限/自启动」开启无障碍";
+            String hit = a.clickByText("全屏", "退出全屏", "全屏播放", "全屏幕", "fullscreen", "Full screen");
+            if (hit != null) return "OK(全屏·点击" + hit + "按钮)";
+            if (a.doubleTapCenter()) return "OK(全屏·双击画面)";
+            return "ERR: 没找到全屏按钮、双击也未生效（当前应用可能不支持）。可先用「取点」手动点全屏图标，或改用 root 模式";
+        }
+
+        // 搜索：KEYCODE_SEARCH 是系统级按键，无 root 无法注入。退而求其次：
+        //   ① 按文案点界面上的「搜索」图标（多数视频 App 首页有放大镜按钮）；
+        //   ② 发 android.intent.action.SEARCH / WEB_SEARCH 广播拉起搜索界面（设备相关）。
+        if (kc == KeyEvent.KEYCODE_SEARCH) {
+            HtAccessibility a = HtAccessibility.get();
+            if (a != null) {
+                String hit = a.clickByText("搜索", "搜索视频", "Search", "search");
+                if (hit != null) return "OK(搜索·点击" + hit + "按钮)";
+            }
+            try {
+                Intent it = new Intent(Intent.ACTION_SEARCH);
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (android.os.Build.VERSION.SDK_INT >= 16) {
+                    it.putExtra(SearchManager.QUERY, "");
+                }
+                ctx.startActivity(it);
+                return "OK(搜索·已拉起系统搜索界面)";
+            } catch (Throwable t) {
+                L.w("搜索界面拉起失败: " + t);
+            }
+            return "ERR: 搜索键是无 root 无法注入的系统键；已尝试点搜索图标/拉起搜索界面均未成功。"
+                    + "可开启无障碍点界面搜索按钮，或用 root 模式发真实搜索键";
+        }
 
         // 方向键 / 确定：无 root 注入不了 keyevent，改用无障碍「焦点移动 → 滚动 → 滑动」三级替代
         if (kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN
@@ -150,43 +189,132 @@ public final class NoRootExecutor {
     /**
      * 亮屏（黑屏/待机后把屏幕叫醒）。
      *
-     * 三层手段，逐级兜底：
-     *  1) WakeLock(ACQUIRE_CAUSES_WAKEUP)：Tasker 的 "Turn On" 就是这个原理，不需要 root；
-     *  2) 启动透明 WakeActivity 并 setTurnScreenOn：部分电视只点背光不出画面，需要前台 Activity；
-     *  3) 返回明确提示，让用户知道这台设备可能需要按物理键。
+     * 安卓9(API28)起系统收紧后台唤醒：普通进程的 WakeLock(ACQUIRE_CAUSES_WAKEUP)
+     * 已基本点不亮屏幕，后台 startActivity 也会被「后台启动限制」拦截，所以旧版
+     * 在安卓9上「似乎无效」。Tasker/闹钟/来电能亮屏，靠的是系统允许的高优先级
+     * 「全屏 Intent 通知」打断。据此重写为四层，逐级兜底并记录每一步日志：
+     *  1) 屏幕本来就亮 → 直接返回；
+     *  2) 有 root → 直接执行 input keyevent 224(KEYCODE_WAKEUP)，最可靠；
+     *  3) 发「来电式全屏通知」(fullScreenIntent) → 系统据此点亮屏幕并拉起 WakeActivity；
+     *  4) 兜底：WakeLock + 直接启动透明 WakeActivity（低版本/未Restricted 的设备）。
      */
     public String wakeScreen() {
-        boolean interactive = true;
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        boolean interactive = false;
+        try { if (pm != null) interactive = pm.isInteractive(); } catch (Throwable ignored) {}
+        if (interactive) return "OK(屏幕已亮)";
+
+        StringBuilder trace = new StringBuilder("亮屏(屏幕灭): ");
+
+        // 2) 有 root → KEYCODE_WAKEUP=224，只唤醒不切换（用 26 电源键可能把已灭屏又按灭/切换）
         try {
-            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (Shell.hasRoot()) {
+                String r = Shell.exec("input keyevent 224", 3000);
+                trace.append("root键=").append(shortOf(r)).append("; ");
+                L.i("亮屏：root input keyevent 224 -> " + r);
+            } else {
+                trace.append("无root; ");
+            }
+        } catch (Throwable t) {
+            trace.append("root键失败; ");
+            L.w("亮屏：root 唤醒失败 " + t);
+        }
+
+        // 3) 来电式全屏通知：安卓9+ 无 root 的关键手段（闹钟/来电同款）
+        try {
+            wakeByFullScreenNotification();
+            trace.append("全屏通知=已发; ");
+            L.i("亮屏：已发送全屏 Intent 通知（来电式）");
+        } catch (Throwable t) {
+            trace.append("全屏通知失败; ");
+            L.w("亮屏：全屏通知失败 " + t);
+        }
+
+        // 4) 兜底：唤醒锁 + 直接启动透明 Activity（兼容低版本 / 未限制后台的设备）
+        try {
             if (pm != null) {
-                interactive = pm.isInteractive();
-                if (!interactive) {
-                    PowerManager.WakeLock wl = pm.newWakeLock(
-                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK
-                                    | PowerManager.ACQUIRE_CAUSES_WAKEUP
-                                    | PowerManager.ON_AFTER_RELEASE, "htserver:wake");
-                    wl.setReferenceCounted(false);
-                    wl.acquire(4000);   // 4 秒后自动释放，不会长期占着屏幕
-                    L.i("亮屏：已申请唤醒锁(ACQUIRE_CAUSES_WAKEUP)");
-                }
+                PowerManager.WakeLock wl = pm.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                | PowerManager.ON_AFTER_RELEASE, "htserver:wake");
+                wl.setReferenceCounted(false);
+                wl.acquire(4000);
+                trace.append("唤醒锁=已申请; ");
+                L.i("亮屏：已申请唤醒锁(ACQUIRE_CAUSES_WAKEUP)");
             }
         } catch (Throwable t) {
             L.w("亮屏：唤醒锁失败 " + t);
         }
-        boolean started = false;
         try {
             Intent i = new Intent(ctx, WakeActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_NO_ANIMATION
                     | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
             ctx.startActivity(i);
-            started = true;
+            trace.append("Activity=已启动");
+            L.i("亮屏：已启动透明 WakeActivity");
         } catch (Throwable t) {
-            L.w("亮屏：启动亮屏页失败（可能被后台启动限制拦截） " + t);
+            trace.append("Activity=被拦截");
+            L.w("亮屏：启动亮屏页失败（后台启动限制） " + t);
         }
-        if (interactive && !started) return "OK(屏幕已亮)";
-        return started ? "OK(亮屏)" : "ERR: 亮屏失败（系统限制了后台启动，请点亮一次电视）";
+        return "OK(" + trace + ")";
+    }
+
+    private static String shortOf(String s) {
+        if (s == null || s.trim().isEmpty()) return "空";
+        String t = s.trim().replace('\n', ' ');
+        return t.length() > 24 ? t.substring(0, 24) : t;
+    }
+
+    /**
+     * 「来电式全屏通知」点亮屏幕。
+     * 安卓9+ 普通应用后台无法直接亮屏/启动 Activity，但高优先级通知携带的
+     * fullScreenIntent 属于系统允许的打断（闹钟、来电即此原理）：系统收到后会
+     * 点亮屏幕并直接把 WakeActivity 拉到前台，不受后台启动限制。
+     * 通知渠道用 IMPORTANCE_HIGH，1.2 秒后自动撤掉，不会常驻通知栏。
+     */
+    private void wakeByFullScreenNotification() {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        final int nid = 0x4857414b; // "HWAK"
+        final String chId = "htwake";
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(chId, "亮屏唤醒",
+                    NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("来电式全屏通知，用于点亮电视屏幕");
+            nm.createNotificationChannel(ch);
+        }
+        Intent it = new Intent(ctx, WakeActivity.class);
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        int fl = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 31) fl |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(ctx, nid, it, fl);
+
+        Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
+                ? new Notification.Builder(ctx, chId) : new Notification.Builder(ctx);
+        int icon = ctx.getApplicationInfo().icon;
+        if (icon == 0) icon = android.R.drawable.ic_lock_idle_alarm;
+        b.setSmallIcon(icon)
+         .setContentTitle("ht 亮屏")
+         .setContentText("正在点亮屏幕")
+         .setCategory(Notification.CATEGORY_CALL)
+         .setPriority(Notification.PRIORITY_MAX)
+         .setOngoing(false)
+         .setAutoCancel(true);
+        if (android.os.Build.VERSION.SDK_INT >= 9) {
+            b.setFullScreenIntent(pi, true);
+        } else {
+            b.setContentIntent(pi);
+        }
+        nm.notify(nid, b.build());
+        // 1.2 秒后撤掉通知，避免常驻通知栏
+        try {
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                public void run() {
+                    try { nm.cancel(nid); } catch (Throwable ignored) {}
+                }
+            }, 1200);
+        } catch (Throwable ignored) {}
     }
 
     private String dispatchMedia(int keycode) {

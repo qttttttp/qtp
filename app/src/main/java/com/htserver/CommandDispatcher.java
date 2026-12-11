@@ -23,6 +23,7 @@ public final class CommandDispatcher {
     private final RootEnv env;
     private final TouchInjector touch;
     private final NoRootExecutor noRoot;
+    private final FileManager fileManager;
     private File shotDir;
 
     /**
@@ -50,12 +51,21 @@ public final class CommandDispatcher {
         this.env = env;
         this.touch = new TouchInjector(env);
         this.noRoot = new NoRootExecutor(ctx);
+        this.fileManager = new FileManager(ctx);
         this.shotDir = new File(ctx.getFilesDir(), "screenshots");
         if (!shotDir.exists()) shotDir.mkdirs();
     }
 
     public File shotDir() {
         return shotDir;
+    }
+
+    public Context ctx() {
+        return ctx;
+    }
+
+    public FileManager fileManager() {
+        return fileManager;
     }
 
     /** 是否使用 root 引擎（按模式 + 当前能力）。 */
@@ -104,6 +114,19 @@ public final class CommandDispatcher {
             if ("亮屏".equals(name)) return noRoot.wakeScreen();
             if ("媒体".equals(name)) return MediaControl.command(ctx, arg);
             if ("亮度".equals(name)) return doBrightness(arg);
+            // 文件仓库：路径用 arg 传入（相对路径），上传走 HTTP /f/upload 二进制通道
+            if ("文件列表".equals(name)) return fileManager.listJson();
+            if ("文件删除".equals(name)) return fileManager.delete(arg);
+            if ("文件安装".equals(name)) return fileManager.installApk(arg);
+            if ("文件设置".equals(name)) {
+                // arg: "auto=1" / "auto=0" / 空=查询
+                if (arg != null && arg.startsWith("auto=")) {
+                    boolean on = "1".equals(arg.substring(5).trim());
+                    Prefs.setFileAutoInstall(ctx, on);
+                    return "OK(上传后自动安装 apk=" + (on ? "开" : "关") + ")";
+                }
+                return "OK(上传后自动安装 apk=" + (Prefs.fileAutoInstall(ctx) ? "开" : "关") + ")";
+            }
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);
@@ -246,23 +269,36 @@ public final class CommandDispatcher {
      */
     private String doSwipeDir(String arg) {
         String a = arg == null ? "" : arg.trim();
-        boolean up = a.equals("上") || a.equalsIgnoreCase("up");
-        boolean down = a.equals("下") || a.equalsIgnoreCase("down");
-        boolean left = a.equals("左") || a.equalsIgnoreCase("left");
-        boolean right = a.equals("右") || a.equalsIgnoreCase("right");
+        // 格式：方向 [幅度%] [时长ms]，例「上 85 400」；缺省 85% / 400ms
+        String[] parts = a.split("\\s+");
+        String dir = parts.length > 0 ? parts[0] : "";
+        boolean up = dir.equals("上") || dir.equalsIgnoreCase("up");
+        boolean down = dir.equals("下") || dir.equalsIgnoreCase("down");
+        boolean left = dir.equals("左") || dir.equalsIgnoreCase("left");
+        boolean right = dir.equals("右") || dir.equalsIgnoreCase("right");
         if (!up && !down && !left && !right)
             return "ERR: 滑动方向应为 上/下/左/右（收到 " + a + "）";
+        int percent = 85, ms = 400;
+        try { if (parts.length >= 2) percent = Integer.parseInt(parts[1]); } catch (Exception ignored) { }
+        try { if (parts.length >= 3) ms = Integer.parseInt(parts[2]); } catch (Exception ignored) { }
+        if (percent < 10) percent = 10;
+        if (percent > 100) percent = 100;
+        if (ms < 50) ms = 50;
+        if (ms > 5000) ms = 5000;
         try {
             android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
             int w = dm.widthPixels, h = dm.heightPixels;
             int cx = w / 2, cy = h / 2;
-            int r = (int) (Math.min(w, h) * 0.25);
+            // 幅度按滑动轴计算：上下=屏高、左右=屏宽；两端各留 7% 余量，避免贴边被系统手势吃掉
+            int spanV = (int) (h * percent / 100f);
+            int spanH = (int) (w * percent / 100f);
             int x1 = cx, y1 = cy, x2 = cx, y2 = cy;
-            if (up) { y1 = cy + r; y2 = cy - r; }
-            else if (down) { y1 = cy - r; y2 = cy + r; }
-            else if (left) { x1 = cx + r; x2 = cx - r; }
-            else { x1 = cx - r; x2 = cx + r; }
-            return doSwipe(x1 + " " + y1 + " " + x2 + " " + y2 + " 200");
+            if (up) { y1 = cy + spanV / 2; y2 = cy - spanV / 2; }
+            else if (down) { y1 = cy - spanV / 2; y2 = cy + spanV / 2; }
+            else if (left) { x1 = cx + spanH / 2; x2 = cx - spanH / 2; }
+            else { x1 = cx - spanH / 2; x2 = cx + spanH / 2; }
+            L.i("滑动方向 " + dir + " 跨度 " + (up || down ? spanV : spanH) + "px / " + ms + "ms");
+            return doSwipe(x1 + " " + y1 + " " + x2 + " " + y2 + " " + ms);
         } catch (Throwable t) {
             return "ERR: 取屏幕分辨率失败 " + t;
         }

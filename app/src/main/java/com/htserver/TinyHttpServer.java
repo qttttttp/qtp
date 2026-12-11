@@ -133,7 +133,9 @@ public abstract class TinyHttpServer {
                 }
             }
             if (contentLength < 0) contentLength = 0;
-            if (contentLength > 1024 * 1024) contentLength = 1024 * 1024; // 防超大 body
+            // 文件上传（apk 可达数百 MB）单独放宽上限；普通命令仍限制 1MB 防滥用
+            int maxBody = (rawPathHas(method, path, "/f/upload")) ? (512 * 1024 * 1024) : (1024 * 1024);
+            if (contentLength > maxBody) contentLength = maxBody;
 
             byte[] bodyBytes = new byte[contentLength];
             int off = 0;
@@ -142,7 +144,10 @@ public abstract class TinyHttpServer {
                 if (n < 0) break;
                 off += n;
             }
-            String body = new String(bodyBytes, 0, off, "UTF-8");
+            // 文本命令才解码为 String；大二进制（文件上传）只保留原始字节，避免 UTF-8 解码浪费/OOM
+            String body = (off <= 256 * 1024)
+                    ? new String(bodyBytes, 0, off, "UTF-8") : "";
+            byte[] rawBody = (off == bodyBytes.length) ? bodyBytes : java.util.Arrays.copyOf(bodyBytes, off);
 
             String query = "";
             int q = path.indexOf('?');
@@ -159,7 +164,7 @@ public abstract class TinyHttpServer {
             parseParams(query, params);
             if (contentType.contains("x-www-form-urlencoded")) parseParams(body, params);
 
-            Response resp = handle(method, path, params, body);
+            Response resp = handleBytes(method, path, params, body, rawBody);
             write(s.getOutputStream(), resp);
         } catch (Throwable t) {
             L.e("HTTP 处理异常 :" + port + " -> " + t);
@@ -173,6 +178,17 @@ public abstract class TinyHttpServer {
 
     protected abstract Response handle(String method, String path,
                                        Map<String, String> params, String body);
+
+    /** 带原始二进制 body 的处理入口；默认回退到文本 handle（子类可覆写以支持文件上传）。 */
+    protected Response handleBytes(String method, String path,
+                                   Map<String, String> params, String body, byte[] rawBody) {
+        return handle(method, path, params, body);
+    }
+
+    /** body 上限判断用：path 是否已去掉 query 都兼容（这里 path 尚含 query）。 */
+    private static boolean rawPathHas(String method, String path, String prefix) {
+        return path != null && path.startsWith(prefix);
+    }
 
     private static String readLine(InputStream in) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();

@@ -14,6 +14,15 @@
     <uses-permission android:name="android.permission.SYSTEM_OVERLAY_WINDOW" />
     <!-- 关闭应用：结束后台进程（normal 权限，安装即授予；未声明会抛 SecurityException） -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- 来电式全屏通知亮屏：Android 14(API34)+ 起需显式声明，否则 fullScreenIntent 不生效 -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- 文件仓库：默认 sdcard 根目录全盘读写。Android 11+(API30) 需「所有文件访问权限」
+         MANAGE_EXTERNAL_STORAGE（设置里手动开启）；低版本用 READ/WRITE_EXTERNAL_STORAGE 运行时权限。
+         无权限时自动回退应用私有目录。安装 apk 需 REQUEST_INSTALL_PACKAGES。 -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 截图落盘到应用的内部目录，无需存储权限 -->
 
     <application
@@ -34,12 +43,22 @@
 
         <service android:name=".HtService" android:exported="false" />
 
-        <!-- 亮屏：透明 Activity，让屏幕从待机/黑屏真正亮起（配合 WakeLock 使用） -->
+        <!-- 文件仓库 apk 安装：以 content:// Uri 提供给系统安装器（无 root 路径） -->
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="com.htserver.fileprovider"
+            android:exported="true"
+            android:grantUriPermissions="true" />
+
+        <!-- 亮屏：透明 Activity，让屏幕从待机/黑屏真正亮起
+             showWhenLocked/turnScreenOn 为系统级兜底（API27+），与代码内设置双保险 -->
         <activity
             android:name=".WakeActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:noHistory="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- 通知使用权：仅用于获得 MediaSessionManager.getActiveSessions() 的调用资格，

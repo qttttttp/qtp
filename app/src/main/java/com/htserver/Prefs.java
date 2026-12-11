@@ -22,6 +22,8 @@ public final class Prefs {
     // 收到剪贴板后，若为网络视频链接是否自动用播放器广播打开（默认开）。
     private static final String CLIP_VIDEO_AUTOPLAY = "clip_video_autoplay";
     private static final String PROJECTION_MODE = "projection_mode"; // 0=会话保活(稳) 1=截完即停(通知闪)
+    // 文件上传仓库：上传 apk 后是否立即自动安装（默认开）
+    private static final String FILE_AUTO_INSTALL = "file_auto_install";
 
     private Prefs() {}
 
@@ -90,6 +92,10 @@ public final class Prefs {
     /** 投影模式 0=会话保活（默认，截图稳定）1=截完即停（通知闪现，需每次重建 token） */
     public static int projectionMode(Context c) { return p(c).getInt(PROJECTION_MODE, 0); }
     public static void setProjectionMode(Context c, int v) { p(c).edit().putInt(PROJECTION_MODE, v).commit(); }
+
+    /** 上传 apk 后是否自动安装（默认开）。 */
+    public static boolean fileAutoInstall(Context c) { return p(c).getBoolean(FILE_AUTO_INSTALL, true); }
+    public static void setFileAutoInstall(Context c, boolean v) { p(c).edit().putBoolean(FILE_AUTO_INSTALL, v).commit(); }
 
     //------------------------------------------------------------------
     // 已废弃：MediaProjection 令牌持久化

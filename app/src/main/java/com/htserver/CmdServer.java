@@ -8,11 +8,17 @@ import java.util.Map;
  * 单端口模式：图片端口与命令端口填成同一个数字时，本服务同时承担
  * {@link ImageServer} 的两条图片路由（POST /shot 与 GET /file/Download/*），
  * 整机只监听一个 TCP 端口，路由器/防火墙只放行一个端口也能用。
+ *
+ * 文件仓库路由（与 ht遥控「文件」模块配套，路径映射见 FileManager）：
+ *   POST /f/upload?p=<相对路径>  body=原始字节  → 保存文件（apk 保存后按配置安装）
+ *   其余文件命令仍走通用 k= 通道：~文件列表~ / ~文件删除~ / ~文件安装~
+ *   GET  /f/download?p=<相对路径> → 原始字节（二进制，供客户端下载）
  */
 public final class CmdServer extends TinyHttpServer {
     private final CommandDispatcher dispatcher;
     /** 单端口模式下复用图片路由（只做路由、不单独监听）；双端口模式为 null。 */
     private final ImageServer imgRouter;
+    private final FileManager files;
 
     public CmdServer(int port, CommandDispatcher dispatcher) {
         this(port, dispatcher, null);
@@ -22,6 +28,7 @@ public final class CmdServer extends TinyHttpServer {
         super(port);
         this.dispatcher = dispatcher;
         this.imgRouter = imgRouter;
+        this.files = (dispatcher == null) ? null : dispatcher.fileManager();
     }
 
     /** 是否属于图片服务的请求（截图直传 / 截图文件下载）。 */
@@ -34,8 +41,34 @@ public final class CmdServer extends TinyHttpServer {
     @Override
     protected Response handle(String method, String path,
                               Map<String, String> params, String body) {
+        return handleBytes(method, path, params, body, null);
+    }
+
+    @Override
+    protected Response handleBytes(String method, String path,
+                                   Map<String, String> params, String body, byte[] rawBody) {
         if (imgRouter != null && isImageRequest(method, path)) {
             return imgRouter.handle(method, path, params, body);
+        }
+        // 文件下载：GET /f/download?p=<相对路径> → 原始字节
+        if ("GET".equalsIgnoreCase(method) && "/f/download".equals(path)) {
+            if (files == null) return Response.text(503, "no file manager");
+            String p = params.get("p");
+            byte[] data = files.read(p);
+            if (data == null) return Response.text(404, "not found");
+            return Response.raw(200, "application/octet-stream", data);
+        }
+        // 文件上传：POST /f/upload?p=<相对路径>  body=二进制 → 保存；apk 按配置安装
+        if ("POST".equalsIgnoreCase(method) && "/f/upload".equals(path)) {
+            if (files == null) return Response.text(503, "no file manager");
+            String p = params.get("p");
+            String saved = files.write(p, rawBody);
+            if (saved.startsWith("ERR")) return Response.text(400, saved);
+            // apk 立即安装（保留上传结果 + 安装结果）
+            if (FileManager.isApk(p) && Prefs.fileAutoInstall(dispatcher.ctx())) {
+                saved = saved + " | " + files.installApk(p);
+            }
+            return Response.text(200, saved);
         }
         if (!"POST".equalsIgnoreCase(method)) {
             // 客户端扫描阶段只做 TCP 连接探测，GET 给个 200 即可

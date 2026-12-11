@@ -23,6 +23,7 @@ import android.widget.Toast;
 /** 主界面：全部为统一尺寸的按钮网格，状态直接显示在按钮上，无冗余提示区。 */
 public class MainActivity extends Activity {
     private static final int REQ_CAPTURE = 9001;
+    private static final int REQ_STORAGE = 9002;
     public static MainActivity instance;
 
     /** 前台读到的剪贴板缓存：App 有窗口焦点时更新，供后台 HTTP 命令「收剪贴」读取。 */
@@ -577,6 +578,7 @@ public class MainActivity extends Activity {
     /** 权限入口：应用详情（保活）与通知使用权（控制播放器）都在这一处，不额外占一行按钮。 */
     private void showPermMenu() {
         final String[] items = {
+                "所有文件访问（sdcard 仓库）" + (hasFullStorage() ? " ✓已开" : " ✗点开"),
                 "应用详情（自启动 / 后台弹窗 / 省电）",
                 "通知使用权（用会话控制 OK影视 播放）",
                 "无障碍设置",
@@ -586,13 +588,57 @@ public class MainActivity extends Activity {
                 .setTitle("权限设置")
                 .setItems(items, new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) {
-                        if (which == 0) openAppDetails();
-                        else if (which == 1) openNotificationAccess();
-                        else if (which == 2) openAccessibility();
+                        if (which == 0) openAllFilesAccess();
+                        else if (which == 1) openAppDetails();
+                        else if (which == 2) openNotificationAccess();
+                        else if (which == 3) openAccessibility();
                         else openWriteSettings();
                     }
                 })
                 .show();
+    }
+
+    /** 当前是否已有 sdcard 全盘访问权限（用于按钮显示状态）。 */
+    private boolean hasFullStorage() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                return android.os.Environment.isExternalStorageManager();
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                return checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            }
+            return true;
+        } catch (Throwable t) { return false; }
+    }
+
+    /**
+     * 申请「所有文件访问」权限：文件仓库默认根目录是 /sdcard/。
+     * - Android 11+(API30+)：跳 MANAGE_APP_ALL_FILES_ACCESS_PERMISSION，用户手动开；
+     * - Android 6-10：动态申请 READ/WRITE_EXTERNAL_STORAGE。
+     */
+    private void openAllFilesAccess() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                toast("请给「ht服务端」打开「所有文件访问」，文件仓库即可用 /sdcard/ 全盘");
+            } else if (android.os.Build.VERSION.SDK_INT >= 23) {
+                requestPermissions(new String[]{
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                }, REQ_STORAGE);
+                toast("请允许存储权限，文件仓库根目录为 /sdcard/");
+            } else {
+                toast("安卓 6 以下安装即授予存储权限，可直接使用");
+            }
+        } catch (Throwable t) {
+            // 部分定制 ROM 无该 action，回退到应用详情
+            toast("无法直达该文件权限页，请在应用详情里找「所有文件访问」：" + t);
+            openAppDetails();
+        }
     }
 
     /** 打开「修改系统设置」授权页：全局亮度 ~亮度~sys 需要 WRITE_SETTINGS。 */
@@ -665,6 +711,20 @@ public class MainActivity extends Activity {
             toast("日志已复制到剪贴板");
         } catch (Throwable t) {
             toast("复制失败：" + t);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STORAGE) {
+            boolean ok = grantResults != null && grantResults.length > 0;
+            for (int i = 0; i < grantResults.length; i++) {
+                if (grantResults[i] != android.content.pm.PackageManager.PERMISSION_GRANTED) { ok = false; break; }
+            }
+            L.i("存储权限申请结果: " + (ok ? "已授予" : "被拒绝"));
+            toast(ok ? "存储权限已授予，文件仓库用 /sdcard/ 根目录" : "存储权限被拒，文件仓库回退私有目录");
+            refresh();
         }
     }
 

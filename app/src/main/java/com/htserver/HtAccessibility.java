@@ -746,4 +746,81 @@ public class HtAccessibility extends AccessibilityService {
         }
         return false;
     }
+
+    //------------------------------------------------------------------
+    // 「搜索 / 全屏」等无 root 按键的无障碍替代能力
+    //------------------------------------------------------------------
+
+    /**
+     * 按文案或 content-description 在当前窗口查找可点击节点并点击。
+     * 用于无 root 下模拟「搜索」「全屏」这类没有全局 keyevent 的按钮：
+     * 播放器/桌面上的搜索图标、全屏按钮通常带文字或 content-desc。
+     * 返回命中的文案，未命中返回 null，便于上层给出明确提示。
+     */
+    public String clickByText(String... texts) {
+        if (instance == null) return null;
+        AccessibilityNodeInfo root;
+        try { root = getRootInActiveWindow(); } catch (Throwable t) { return null; }
+        if (root == null) return null;
+        for (String t : texts) {
+            AccessibilityNodeInfo node = null;
+            try {
+                java.util.List<AccessibilityNodeInfo> byText = root.findAccessibilityNodeInfosByText(t);
+                if (byText != null && !byText.isEmpty()) node = byText.get(0);
+            } catch (Throwable ignored) {}
+            if (node == null) {
+                node = findByContentDesc(root, t);
+            }
+            if (node != null) {
+                boolean ok = clickNode(node);
+                try { node.recycle(); } catch (Throwable ignored) {}
+                if (ok) return t;
+            }
+        }
+        return null;
+    }
+
+    /** 按 content-description 查找可点击节点（很多图标按钮只有 desc 没有 text）。 */
+    private AccessibilityNodeInfo findByContentDesc(AccessibilityNodeInfo root, String desc) {
+        if (root == null || desc == null) return null;
+        ArrayList<AccessibilityNodeInfo> all = new ArrayList<>();
+        collect(root, all, 0, false);
+        String lower = desc.toLowerCase();
+        for (int i = 0; i < all.size(); i++) {
+            AccessibilityNodeInfo n = all.get(i);
+            try {
+                CharSequence cd = n.getContentDescription();
+                if (cd != null && cd.toString().toLowerCase().contains(lower)
+                        && (n.isClickable() || hasClickableParent(n))) {
+                    return n;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /**
+     * 双击屏幕中心：多数播放器「双击画面 = 切换全屏 / 退出全屏」，
+     * 是无 root 下最通用的全屏切换手段（不依赖界面文字/无障碍节点）。
+     */
+    public boolean doubleTapCenter() {
+        if (Build.VERSION.SDK_INT < 24 || instance == null) return false;
+        try {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            float cx = dm.widthPixels / 2f;
+            float cy = dm.heightPixels / 2f;
+            Path p = new Path();
+            p.moveTo(cx, cy);
+            GestureDescription.StrokeDescription first =
+                    new GestureDescription.StrokeDescription(p, 0, 60);
+            GestureDescription.StrokeDescription second =
+                    new GestureDescription.StrokeDescription(p, 120, 60);
+            GestureDescription desc = new GestureDescription.Builder()
+                    .addStroke(first).addStroke(second).build();
+            return dispatchGesture(desc, null, null);
+        } catch (Throwable t) {
+            L.w("双击全屏失败: " + t);
+            return false;
+        }
+    }
 }
