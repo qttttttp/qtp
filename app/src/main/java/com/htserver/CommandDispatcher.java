@@ -655,6 +655,14 @@ public final class CommandDispatcher {
                     up = "已写剪贴板,上屏异常(" + t + ")";
                 }
             }
+            // 收到剪贴板后：若内容是网络视频链接，用「播放器」分类配置好的广播自动打开（MX Player）。
+            // 上屏逻辑照旧执行；这里只是额外触发播放，失败也不影响剪贴板写入结果。
+            if (Prefs.clipVideoAutoPlay(ctx) && ExternalIme.isWebVideo(text)) {
+                boolean played = ExternalIme.play(ctx, text);
+                up += played ? " · 已用播放器广播打开视频链接"
+                             : " · 视频链接但播放器广播失败";
+                L.i("剪贴板视频链接自动播放: " + (played ? "已发出广播" : "失败") + " " + text);
+            }
             L.i("发剪贴: " + up);
             return "OK " + up;
         } catch (Throwable t) {

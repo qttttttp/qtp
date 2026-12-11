@@ -179,7 +179,7 @@ public class MainActivity extends Activity {
             }
         });
         Button extImeBtn = mkBtn();
-        extImeBtn.setText("广播协议");
+        extImeBtn.setText("广播 输入法/播放器");
         extImeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showExtImeDialog(); }
         });
@@ -349,46 +349,123 @@ public class MainActivity extends Activity {
         return c == 1 ? "广播" : (c == 2 ? "双通道" : "内置");
     }
 
-    /** 编辑第三方发送 intent 的完整配置（接收端在客户端 Lua 里）。 */
+    /** 编辑分类广播 Intent 配置：输入法 / 播放器两分类，含预设按钮一键填入、可改后保存。 */
     private void showExtImeDialog() {
+        final int[] cat = {0};   // 0=输入法 1=播放器
+        final android.widget.LinearLayout root = new android.widget.LinearLayout(this);
+        root.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pd = dp(8);
+        root.setPadding(pd, pd, pd, pd);
+
+        // 分类切换按钮
+        final Button catBtn = new Button(this);
         final EditText cfgEt = new EditText(this);
         cfgEt.setGravity(android.view.Gravity.TOP);
-        cfgEt.setMinLines(10);
+        cfgEt.setMinLines(8);
         cfgEt.setTextSize(12);
-        cfgEt.setHint("每行一条，| 分隔");
-        String saved = Prefs.extIntentCfg(this);
-        if (saved == null || saved.trim().length() == 0) {
-            // 兼容旧配置：把旧的 action/extra/前缀转成新格式
-            String action = Prefs.extImeAction(this);
-            String extra = Prefs.extImeExtra(this);
-            String prefix = Prefs.extImePrefix(this);
-            saved = "A|" + action + "\nE|s|" + extra + "|"
-                    + (prefix == null ? "" : prefix) + "%TEXT%";
+        cfgEt.setHint("每行一条，| 分隔，%TEXT% 占位");
+
+        final android.widget.LinearLayout presetRow = row();
+
+        // 剪贴板视频链接自动播放开关（仅播放器分类相关，但常驻便于找到）
+        final Button autoPlayBtn = new Button(this);
+        autoPlayBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean nv = !Prefs.clipVideoAutoPlay(MainActivity.this);
+                Prefs.setClipVideoAutoPlay(MainActivity.this, nv);
+                autoPlayBtn.setText("剪贴板视频自动播放：" + (nv ? "开" : "关") + "  ▼点击切换");
+            }
+        });
+        autoPlayBtn.setText("剪贴板视频自动播放："
+                + (Prefs.clipVideoAutoPlay(this) ? "开" : "关") + "  ▼点击切换");
+        autoPlayBtn.setTextSize(11);
+
+        // 载入当前分类配置到编辑框（播放器空串时用默认模板）
+        class Helpers {
+            String load(int c) {
+                if (c == 1) {
+                    String s = Prefs.playerIntentCfg(MainActivity.this);
+                    return (s == null || s.trim().length() == 0) ? ExternalIme.DEFAULT_PLAYER_CFG : s;
+                }
+                String saved = Prefs.extIntentCfg(MainActivity.this);
+                if (saved == null || saved.trim().length() == 0) {
+                    String action = Prefs.extImeAction(MainActivity.this);
+                    String extra = Prefs.extImeExtra(MainActivity.this);
+                    String prefix = Prefs.extImePrefix(MainActivity.this);
+                    saved = "A|" + action + "\nE|s|" + extra + "|"
+                            + (prefix == null ? "" : prefix) + "%TEXT%";
+                }
+                return saved;
+            }
+            void refreshPresets() {
+                presetRow.removeAllViews();
+                String[] names = ExternalIme.presetNames(cat[0] == 1);
+                for (int i = 0; i < names.length; i++) {
+                    final String nm = names[i];
+                    Button b = new Button(MainActivity.this);
+                    b.setText(nm);
+                    b.setTextSize(11);
+                    b.setLayoutParams(cell());
+                    b.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            cfgEt.setText(ExternalIme.presetCfg(nm));
+                            toast("已填入「" + nm + "」模板，可修改后保存");
+                        }
+                    });
+                    presetRow.addView(b, cell());
+                }
+            }
+            void applyCat() {
+                catBtn.setText("分类：" + (cat[0] == 1 ? "播放器（MX Player）" : "输入法（Trime/ADB）")
+                        + "  ▼切换");
+                cfgEt.setText(load(cat[0]));
+                refreshPresets();
+            }
         }
-        cfgEt.setText(saved);
+        final Helpers h = new Helpers();
+
+        catBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                cat[0] = cat[0] == 0 ? 1 : 0;
+                h.applyCat();
+            }
+        });
+        root.addView(catBtn, rowFull());
+        root.addView(presetRow, rowFull());
+        root.addView(autoPlayBtn, rowFull());
+
+        TextView tip = new TextView(this);
+        tip.setTextSize(11);
+        tip.setText("格式：A|action  M|activity(启动App，播放器用)/broadcast(默认)  "
+                + "PKG|包名  CAT|分类  FLAG|十进制  DATA|uri  TYPE|mime  "
+                + "E|类型|key|值(s/i/l/b/f)。%TEXT% = 本次文字/视频链接。\n"
+                + "播放器默认 com.mxtech.videoplayer.ad，Pro 版改包名 .pro。");
+        tip.setTextColor(0xFFAAAAAA);
+        root.addView(tip, new android.widget.LinearLayout.LayoutParams(-1, -2));
 
         ScrollView sv = new ScrollView(this);
         sv.addView(cfgEt, new ScrollView.LayoutParams(-1, -2));
+        root.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
+        h.applyCat();
 
         new AlertDialog.Builder(this)
-                .setTitle("第三方广播 Intent 配置")
-                .setMessage("格式（每行一条，| 分隔，%TEXT%=本次文字）：\n"
-                        + "A|action\nPKG|包名(可选)\nCAT|分类(可多行)\n"
-                        + "FLAG|十进制flags(可选)\nDATA|uri(可选)\nTYPE|mime(可选)\n"
-                        + "E|类型|key|值   （类型 s/i/l/b/f=字符串/整数/长整/布尔/浮点，可多行）\n"
-                        + "例：E|s|text|a%TEXT% → 发送 text=a1")
-                .setView(sv)
+                .setTitle("广播协议配置")
+                .setView(root)
                 .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int w) {
-                        Prefs.setExtIntentCfg(MainActivity.this,
-                                cfgEt.getText().toString());
-                        toast("广播配置已保存");
+                        String cfg = cfgEt.getText().toString();
+                        if (cat[0] == 1) Prefs.setPlayerIntentCfg(MainActivity.this, cfg);
+                        else Prefs.setExtIntentCfg(MainActivity.this, cfg);
+                        toast((cat[0] == 1 ? "播放器" : "输入法") + "广播配置已保存");
                     }
                 })
                 .setNeutralButton("恢复默认", new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int w) {
-                        Prefs.setExtIntentCfg(MainActivity.this, ExternalIme.DEFAULT_CFG);
-                        toast("已恢复默认（Trime）");
+                        String def = cat[0] == 1 ? ExternalIme.DEFAULT_PLAYER_CFG : ExternalIme.DEFAULT_CFG;
+                        cfgEt.setText(def);
+                        if (cat[0] == 1) Prefs.setPlayerIntentCfg(MainActivity.this, def);
+                        else Prefs.setExtIntentCfg(MainActivity.this, def);
+                        toast("已恢复默认（" + (cat[0] == 1 ? "MX Player" : "Trime") + "）");
                     }
                 })
                 .setNegativeButton("取消", null)

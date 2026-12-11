@@ -17,6 +17,10 @@ public final class Prefs {
     private static final String EXT_IME_PREFIX = "ext_ime_prefix";
     // 完整第三方 Intent 配置（序列化串，见 ExternalIme.parseConfig）；非空时优先于上面三项。
     private static final String EXT_INTENT_CFG = "ext_intent_cfg";
+    // 播放器广播配置（分类：播放器，默认 MX Player）；空串时用 ExternalIme.DEFAULT_PLAYER_CFG。
+    private static final String PLAYER_INTENT_CFG = "player_intent_cfg";
+    // 收到剪贴板后，若为网络视频链接是否自动用播放器广播打开（默认开）。
+    private static final String CLIP_VIDEO_AUTOPLAY = "clip_video_autoplay";
     private static final String PROJECTION_MODE = "projection_mode"; // 0=会话保活(稳) 1=截完即停(通知闪)
 
     private Prefs() {}
@@ -65,6 +69,22 @@ public final class Prefs {
     }
     public static void setExtIntentCfg(Context c, String cfg) {
         p(c).edit().putString(EXT_INTENT_CFG, cfg == null ? "" : cfg).commit();
+    }
+
+    /** 播放器广播配置串；空串表示未配置，播放器调用时回退到 ExternalIme.DEFAULT_PLAYER_CFG。 */
+    public static String playerIntentCfg(Context c) {
+        return p(c).getString(PLAYER_INTENT_CFG, "");
+    }
+    public static void setPlayerIntentCfg(Context c, String cfg) {
+        p(c).edit().putString(PLAYER_INTENT_CFG, cfg == null ? "" : cfg).commit();
+    }
+
+    /** 剪贴板网络视频链接自动用播放器打开：默认开。 */
+    public static boolean clipVideoAutoPlay(Context c) {
+        return p(c).getBoolean(CLIP_VIDEO_AUTOPLAY, true);
+    }
+    public static void setClipVideoAutoPlay(Context c, boolean v) {
+        p(c).edit().putBoolean(CLIP_VIDEO_AUTOPLAY, v).commit();
     }
 
     /** 投影模式 0=会话保活（默认，截图稳定）1=截完即停（通知闪现，需每次重建 token） */
