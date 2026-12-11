@@ -288,8 +288,28 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_CAPTURE) {
             CaptureManager.onActivityResult(this, resultCode, data);
-            restartWithDetect();
-            toast(resultCode == RESULT_OK ? "截屏授权成功" : "截屏授权被拒绝");
+            // 不再重启服务：截图授权只影响 CaptureManager 的进程内静态令牌，
+            // 与 root/screencap 能力检测无关；重启会让 8765/8888 端口断开几秒，
+            // 客户端正在轮询的预览请求全部失败，看起来像「点完授权就卡住」。
+            if (resultCode == RESULT_OK) {
+                // 授权成功 ≠ 一定能取到帧：安卓 9 没有无障碍截屏、screencap 又要 root，
+                // MediaProjection 是唯一通道，必须真截一张才知道能不能用。
+                toast("截屏授权成功，正在验证…");
+                final Context app = getApplicationContext();
+                new Thread(new Runnable() {
+                    public void run() {
+                        final String msg = CaptureManager.warmUp(app);
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                refresh();
+                                Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }).start();
+            } else {
+                toast("截屏授权被拒绝");
+            }
         }
     }
 

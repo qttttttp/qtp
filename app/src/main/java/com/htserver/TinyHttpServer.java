@@ -37,7 +37,9 @@ public abstract class TinyHttpServer {
         ss.setReuseAddress(true);
         ss.bind(new InetSocketAddress(port)); // 监听所有网卡，手机/电视同 WiFi 可访问
         serverSocket = ss;
-        pool = Executors.newFixedThreadPool(8);
+        // 20 线程：截图已做单飞，其余线程只处理点击/按键等轻量命令。
+        // 旧值 8 在取点视图连点 + 预览轮询时会被慢截图占满，导致命令排队（表现为服务端卡死）。
+        pool = Executors.newFixedThreadPool(20);
         running = true;
         Thread accept = new Thread(new AcceptLoop(), "ht-http-" + port);
         accept.setDaemon(true);
@@ -60,13 +62,23 @@ public abstract class TinyHttpServer {
             while (running) {
                 try {
                     final Socket s = serverSocket.accept();
-                    pool.execute(new Runnable() {
-                        public void run() {
-                            serve(s);
-                        }
-                    });
+                    try {
+                        pool.execute(new Runnable() {
+                            public void run() {
+                                serve(s);
+                            }
+                        });
+                    } catch (Throwable t) {
+                        // 入队失败（服务正在停止等）不能把 accept 线程带崩，
+                        // 否则端口还在监听却再也没人 accept → 客户端表现为「连接被拒/卡死」。
+                        L.e("HTTP 任务入队失败: " + t + "，关闭本次连接");
+                        try { s.close(); } catch (IOException ignored) {}
+                    }
                 } catch (IOException e) {
                     if (running) L.e("accept :" + port + " -> " + e);
+                } catch (Throwable t) {
+                    // 任何非 IO 异常都只记录，保证 accept 循环继续存活
+                    if (running) L.e("accept 异常 :" + port + " -> " + t);
                 }
             }
         }

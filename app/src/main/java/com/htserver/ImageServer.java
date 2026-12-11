@@ -41,8 +41,10 @@ public final class ImageServer extends TinyHttpServer {
             }
             byte[] img = dispatcher.screenshotBytes(q);
             if (img == null || img.length < 64) return Response.text(500, "screenshot failed");
-            if (q > 0) return Response.raw(200, "image/jpeg", img);
-            return Response.png(200, img);
+            // 按实际字节判定类型：截图单飞后，预览请求可能拿到上一帧（PNG/JPEG 不确定），
+            // 写死 content-type 会让客户端按错格式解码。
+            boolean isPng = img.length > 2 && img[0] == (byte) 0x89 && img[1] == 0x50;
+            return Response.raw(200, isPng ? "image/png" : "image/jpeg", img);
         }
         if (!"GET".equalsIgnoreCase(method)) return Response.text(405, "GET only");
         if (!path.startsWith(PREFIX)) return Response.text(404, "Not found");

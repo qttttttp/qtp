@@ -30,7 +30,7 @@ public class HtService extends Service {
         startForeground(1, buildNotification());
 
         // 构建标记：用于确认安装的 APK 是否为最新版（旧版日志里没有这一行）。
-        L.i("======== ht服务端构建 2025-12-10m ========");
+        L.i("======== ht服务端构建 2025-12-11b ========");
         L.i("包含：新增~设输入~(整段替换输入框,实时同步用) / 悬浮窗读剪贴板主线程修复 / 无授权截图 / 关应用HOME+kill / 丢弃首帧空帧");
         L.i("服务启动，开始检测设备能力…");
         // 恢复上次的截屏授权（MediaProjection）

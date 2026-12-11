@@ -258,6 +258,28 @@ public final class CommandDispatcher {
     }
 
     //------------------------------------------------------------------
+    // screencap 可用性记忆：失败一次后 10 分钟内不再尝试
+    //
+    // 无 root 的 app 进程执行 screencap 会被 SELinux 拒绝（只返回空），但这个"试一次"
+    // 的代价不小：安卓 9 上每次都要等 shell 超时，取点视图连点几下就明显卡顿。
+    // 能力检测已判定不可用时直接跳过；检测不准时也只在首次失败后停 10 分钟再试。
+    //------------------------------------------------------------------
+    private static volatile long screencapDeadUntil = 0L;
+
+    private static boolean shouldTryScreencap(RootEnv e) {
+        if (e != null && !e.screencap) return false;
+        return System.currentTimeMillis() >= screencapDeadUntil;
+    }
+
+    private static void markScreencapDead(String why) {
+        boolean first = System.currentTimeMillis() >= screencapDeadUntil;
+        screencapDeadUntil = System.currentTimeMillis() + 10 * 60 * 1000L;
+        if (first) {
+            L.i("screencap 标记不可用 10 分钟（" + why + "），期间截图直接走无障碍/MediaProjection");
+        }
+    }
+
+    //------------------------------------------------------------------
     // 截图：root 用 screencap；无 root 用 MediaProjection
     //------------------------------------------------------------------
     private String doScreenshot(String stampRaw) {
@@ -268,16 +290,22 @@ public final class CommandDispatcher {
         // 【首选】screencap -p 落盘：不依赖 root/投影令牌。无 root 时用普通 sh 执行。
         // 注意：无 root 时 screencap 写文件到 app 私有目录通常可行（目录属主是 app）；
         // 若失败则下面回退 MediaProjection。
-        try {
-            String cmd = "screencap -p '" + out.getAbsolutePath() + "'";
-            String r = Shell.exec(cmd, 8000);
-            if (out.exists() && out.length() > 64) {
-                L.i("截图完成(screencap 本地进程): " + out.getName());
-                return "OK " + stamp;
+        if (shouldTryScreencap(env)) {
+            try {
+                String cmd = "screencap -p '" + out.getAbsolutePath() + "'";
+                int scTimeout = (env != null && env.screencap) ? 8000 : 1500;
+                String r = Shell.exec(cmd, scTimeout);
+                if (out.exists() && out.length() > 64) {
+                    L.i("截图完成(screencap 本地进程): " + out.getName());
+                    return "OK " + stamp;
+                }
+                markScreencapDead("落盘无输出/无权限");
+                L.w("screencap 落盘失败: " + (r == null || r.trim().isEmpty() ? "无输出/无权限" : r.trim())
+                        + "，回退无障碍/MediaProjection");
+            } catch (Throwable t) {
+                markScreencapDead("落盘异常 " + t);
+                L.w("screencap 落盘异常: " + t + "，回退无障碍/MediaProjection");
             }
-            L.w("screencap 落盘失败: " + (r == null ? "" : r.trim()) + "，回退无障碍/MediaProjection");
-        } catch (Throwable t) {
-            L.w("screencap 落盘异常: " + t + "，回退无障碍/MediaProjection");
         }
         // 【次选】无障碍截屏（API 30+）：免 MediaProjection 授权，服务重启后依然有效。
         // 「每次都要重新点截屏授权」的正解就在这里——无障碍是系统级持久授权，
@@ -304,13 +332,15 @@ public final class CommandDispatcher {
             if (!CaptureManager.authorized()) {
                 return "ERR: 截图失败（screencap 无权限"
                         + (a11yTried ? "、无障碍截图未返回画面" : "、本机不支持无障碍截屏")
-                        + "，且未授权截屏）。Android 11+ 只要在系统设置开启本应用的无障碍服务即可免授权截图；"
-                        + "否则请在本机 App 点「截屏授权」";
+                        + "，且未授权截屏）。"
+                        + "请到【电视上】的服务端 App 点「截屏 ✗点授权」，在系统弹窗选「立即开始」；"
+                        + "安卓 11+ 也可在系统设置开启本应用无障碍服务后免授权截图";
             }
             CaptureManager.restore(ctx);
             boolean ok = CaptureManager.captureWithRetry(ctx, out);
             return ok ? ("OK " + stamp)
-                      : "ERR: MediaProjection 截图失败（已重试；请在电视端 App 重新点截屏授权）";
+                      : ("ERR: MediaProjection 截图失败（已重试）· 当前状态：" + CaptureManager.authReason()
+                         + "。请在电视端 App 点「截屏 ✗点授权」并在系统弹窗选「立即开始」");
         }
         return "ERR: 系统版本过低且无 root，无法截图";
     }
@@ -328,7 +358,57 @@ public final class CommandDispatcher {
      * 内存截图：jpegQuality>0 时把结果转成 JPEG（高频预览用，体积小编码快）；
      * =0 返回原始 PNG（取点定帧用，无损）。
      */
+    //------------------------------------------------------------------
+    // 截图单飞（同一时刻只允许一个截图在跑）
+    //
+    // 客户端取点视图连点、实时预览轮询会同时发多个 /shot。旧实现每个请求各截一张，
+    // 8 线程 HTTP 池会被「screencap 等超时 + MediaProjection」占满，控制命令跟着排队，
+    // 表现出来就是「服务端点几下就卡死」。现在同时只截一张，后来的预览请求直接拿上一帧，
+    // 定帧请求（q=0）才会等当前这张完成。
+    //------------------------------------------------------------------
+    private static final Object shotGate = new Object();
+    private static volatile boolean shooting = false;
+    private static volatile byte[] lastShotBytes = null;
+    private static volatile long lastShotAt = 0L;
+
     public byte[] screenshotBytes(int jpegQuality) {
+        byte[] cached = lastShotBytes;
+        if (jpegQuality > 0 && shooting && cached != null
+                && System.currentTimeMillis() - lastShotAt < 4000) {
+            return cached;
+        }
+        synchronized (shotGate) {
+            long deadline = System.currentTimeMillis() + 8000;
+            while (shooting) {
+                // 预览请求不必等：直接把上一帧给它
+                if (jpegQuality > 0 && lastShotBytes != null) return lastShotBytes;
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) return lastShotBytes;   // 定帧等超时：有旧帧给旧帧，没有就 null
+                try {
+                    shotGate.wait(Math.min(left, 200));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return lastShotBytes;
+                }
+            }
+            shooting = true;
+        }
+        try {
+            byte[] img = doScreenshotBytes(jpegQuality);
+            if (img != null && img.length > 64) {
+                lastShotBytes = img;
+                lastShotAt = System.currentTimeMillis();
+            }
+            return img;
+        } finally {
+            synchronized (shotGate) {
+                shooting = false;
+                shotGate.notifyAll();
+            }
+        }
+    }
+
+    private byte[] doScreenshotBytes(int jpegQuality) {
         // 等电视画面稳定再截，避免取点点击后截到旧画面（只在紧邻变更时等待）
         settleBeforeShot();
         byte[] img = null;
@@ -338,17 +418,23 @@ public final class CommandDispatcher {
         // adb shell screencap 也能成功（用户已验证）。旧版把 screencap 绑在 useRoot()&&canScreenshot()
         // 上（两者都要求 root），导致无 root 设备直接跳过它、硬走取不到帧的 MediaProjection。
         // 这里无条件先试：execBytes 内部已处理有/无 root（无 root 用普通 sh）。
-        try {
-            byte[] png = Shell.execBytes("screencap -p", 8000);
-            if (png != null && png.length > 64 && png[0] == (byte) 0x89 && png[1] == 0x50) {
-                img = png;
-                L.i("内存截图完成(screencap 本地进程): " + png.length + " 字节");
-            } else {
-                L.w("screencap 通道无有效 PNG（" + (png == null ? "空/超时" : png.length + "字节")
-                        + "），回退无障碍/MediaProjection");
+        if (shouldTryScreencap(env)) {
+            try {
+                // 能力检测已判定 screencap 不可用时只给短超时（详见 doScreenshot 注释）
+                int scTimeout = (env != null && env.screencap) ? 8000 : 1500;
+                byte[] png = Shell.execBytes("screencap -p", scTimeout);
+                if (png != null && png.length > 64 && png[0] == (byte) 0x89 && png[1] == 0x50) {
+                    img = png;
+                    L.i("内存截图完成(screencap 本地进程): " + png.length + " 字节");
+                } else {
+                    markScreencapDead("内存通道无有效 PNG");
+                    L.w("screencap 通道无有效 PNG（" + (png == null ? "空/超时" : png.length + "字节")
+                            + "），回退无障碍/MediaProjection");
+                }
+            } catch (Throwable t) {
+                markScreencapDead("内存通道异常 " + t);
+                L.w("screencap 通道异常: " + t + "，回退无障碍/MediaProjection");
             }
-        } catch (Throwable t) {
-            L.w("screencap 通道异常: " + t + "，回退无障碍/MediaProjection");
         }
 
         // 【次选】无障碍截屏（API 30+）：免 MediaProjection 授权，服务重启后依然有效。

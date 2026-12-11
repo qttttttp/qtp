@@ -371,6 +371,10 @@ public final class CaptureManager {
             vd = mp.createVirtualDisplay("ht-capture", w, h, dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     reader.getSurface(), null, handler);
+            if (vd == null) {
+                L.e("createVirtualDisplay 返回 null（投影已被系统停止或令牌失效），本次放弃");
+                return false;
+            }
 
             synchronized (lock) {
                 long end = System.currentTimeMillis() + 8000;  // 首帧合成可能要几秒
@@ -497,6 +501,10 @@ public final class CaptureManager {
             vd = mp.createVirtualDisplay("ht-capture-mem", w, h, dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     reader.getSurface(), null, handler);
+            if (vd == null) {
+                L.e("createVirtualDisplay 返回 null（投影已被系统停止或令牌失效），本次放弃");
+                return null;
+            }
 
             synchronized (lock) {
                 long end = System.currentTimeMillis() + 8000;  // TV 合成慢，5s→8s
@@ -573,6 +581,29 @@ public final class CaptureManager {
             L.e("内存截图重试仍失败：MediaProjection 取不到帧（非授权问题），应由 screencap 通道兜底");
         }
         return r;
+    }
+
+    /**
+     * 授权成功后的即时验证：后台截一张小图，确认这次令牌真的能取到画面。
+     *
+     * 为什么需要：安卓 9/10 没有无障碍截屏（API 30+ 才有），screencap 又要求 root 或 shell，
+     * MediaProjection 是唯一通道。但系统弹窗点完「立即开始」不代表一定能取到帧
+     * （部分 ROM 的投影被电源策略/SELinux 限制），必须真截一张才知道。
+     * 这里把结论写进日志并返回给界面，避免用户反复点授权却不知道卡在哪。
+     */
+    public static String warmUp(Context ctx) {
+        try {
+            byte[] b = captureBytesWithRetry(ctx, 70);
+            if (b != null && b.length > 64) {
+                L.i("截屏预热成功: " + b.length + " 字节，MediaProjection 通道可用");
+                return "截屏可用（" + Math.max(1, b.length / 1024) + " KB）";
+            }
+            L.e("截屏预热失败：授权已保存但取不到画面（" + authReason() + "）");
+            return "授权成功但取不到画面，请重开 App 再点一次授权";
+        } catch (Throwable t) {
+            L.e("截屏预热异常: " + t);
+            return "授权成功但验证异常：" + t;
+        }
     }
 
     /**
