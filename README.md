@@ -670,3 +670,41 @@ adb shell appops set com.htserver PROJECT_MEDIA allow
 
 **验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-11c ========`，紧接着
 `服务启动，后台检测设备能力（不阻塞主线程，避免被系统判 App Freeze）…`，随后才是 `能力: api=…`。
+## 截图关流噪声 / 唤醒锁 / 端口自愈（2025-12-11d）
+
+上一版日志里出现一组「看似矛盾」的记录：
+
+```
+I 截屏预热成功: 12523 字节，MediaProjection 通道可用
+E 内存截屏失败: java.lang.IllegalStateException: Image is already closed
+```
+
+**这不是截图失败**，预热是成功的。原因是 `ImageReader` 在 `finally` 里被关闭后，
+`capture-mem` 线程上还排着一次 `onImageAvailable` 回调，它再 `acquireLatestImage()` 就会抛
+`Image is already closed`。旧代码把这个回声当失败打成 `E`，误导排查。
+
+**修复**：`capture()` / `captureBytes()` 各加一个 `closed` 标志，关闭后回调直接返回，
+异常也不再打 `E`（只有真正在等帧期间出错才记录）。
+
+### 同批改动
+
+| 改动 | 目的 |
+|---|---|
+| `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_HIGH_PERF` | 服务运行期间持锁，避免 WiFi 省电导致的「进程在、端口连不上」 |
+| `FLAG_KEEP_SCREEN_ON` | App 在前台时不熄屏。日志里 `front app: com.htserver goes to D screen off` 紧接着就是做 doze，熄屏是这条链的入口之一 |
+| 端口巡检线程（15 秒） | `hibernation` 的 `close sockets` 会连监听 fd 一起关掉，旧代码的 `accept` 会在 `while(running)` 里空转刷日志。现在 `isAlive()==false` 就自动重建监听，不用手动点「重启服务」 |
+| 日志增量刷新 + 自动滚底 | 每秒全量 `setText(300 行)` 改成内容变化才设置，省主线程开销，也方便看最新日志 |
+
+### 关于 `App freeze timeout expired` 仍然出现
+
+这条日志的时间点是 `04.827`，而 `04.455` 已经 `notifyAppStopped`、`04.414` 已经 `Activity slept`——
+窗口正在销毁（旧进程 9287 在 `02.765` 才 `drop bc`）。它大概率是**旧进程窗口退出时**的判定，
+不是新进程主线程被卡。11d 把初始化彻底移出主线程、`requestPermission` 的 `su` 也放后台，
+新进程侧已经没有秒级的主线程阻塞点。
+
+剩下的 `subCmd=351/352`（Pause/Stop）与 `delay to doze` 是 iawared 按自己的评分做的，
+代码无法申诉，只能靠电视端设置：应用 → 电池/耗电 → **允许后台活动**，最近任务加锁。
+
+**验证方法**：启动日志第一行应为 `======== ht服务端构建 2025-12-11d ========`，
+并出现 `已持有 CPU / WiFi 唤醒锁（减少休眠断连）`、`端口巡检已启动（15 秒一次，休眠断连后自动重建）`。
+授权后不应再看到 `Image is already closed` 的 E 行。

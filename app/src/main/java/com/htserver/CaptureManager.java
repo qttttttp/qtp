@@ -277,6 +277,10 @@ public final class CaptureManager {
         if (mp == null) return false;
         ImageReader reader = null;
         VirtualDisplay vd = null;
+        // reader 被 finally 关掉后，handler 线程里可能还有一次排队的回调；
+        // 此时再 acquireLatestImage() 会抛 "Image is already closed"。这只是关流的回声，
+        // 不是截图失败——用 closed 标志静默丢弃，避免日志里出现误导性的 E 行。
+        final boolean[] closed = {false};
         try {
             DisplayMetrics dm = screenMetrics(ctx);
             int w = dm.widthPixels;
@@ -298,6 +302,7 @@ public final class CaptureManager {
             reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override
                 public void onImageAvailable(ImageReader ir) {
+                    if (closed[0]) return;
                     Image img = null;
                     FileOutputStream fos = null;
                     try {
@@ -338,7 +343,7 @@ public final class CaptureManager {
                         done[0] = true;
                         synchronized (lock) { lock.notifyAll(); }
                     } catch (Throwable t) {
-                        L.e("截屏保存失败: " + t);
+                        if (!closed[0]) L.e("截屏保存失败: " + t);
                         done[0] = true;
                         synchronized (lock) { lock.notifyAll(); }
                     } finally {
@@ -388,6 +393,7 @@ public final class CaptureManager {
         } finally {
             // 关键：任何异常路径都要释放 VirtualDisplay / ImageReader，
             // 否则连续截图失败会堆积 GraphicBuffer 导致进程 OOM 闪退。
+            closed[0] = true;
             if (vd != null) { try { vd.release(); } catch (Throwable ignored) {} }
             if (reader != null) { try { reader.close(); } catch (Throwable ignored) {} }
         }
@@ -409,6 +415,10 @@ public final class CaptureManager {
         if (mp == null) return null;
         ImageReader reader = null;
         VirtualDisplay vd = null;
+        // reader 被 finally 关掉后，handler 线程里可能还有一次排队的回调；
+        // 此时再 acquireLatestImage() 会抛 "Image is already closed"。这只是关流的回声，
+        // 不是截图失败——用 closed 标志静默丢弃，避免日志里出现误导性的 E 行。
+        final boolean[] closed = {false};
         try {
             DisplayMetrics dm = screenMetrics(ctx);
             int w = dm.widthPixels;
@@ -431,6 +441,7 @@ public final class CaptureManager {
             reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override
                 public void onImageAvailable(ImageReader ir) {
+                    if (closed[0]) return;
                     Image img = null;
                     try {
                         img = ir.acquireLatestImage();
@@ -470,7 +481,7 @@ public final class CaptureManager {
                         done[0] = true;
                         synchronized (lock) { lock.notifyAll(); }
                     } catch (Throwable t) {
-                        L.e("内存截屏失败: " + t);
+                        if (!closed[0]) L.e("内存截屏失败: " + t);
                         done[0] = true;
                         synchronized (lock) { lock.notifyAll(); }
                     } finally {
@@ -515,6 +526,7 @@ public final class CaptureManager {
             return null;
         } finally {
             // 任何异常路径都释放，避免连续失败堆积 GraphicBuffer → OOM 闪退。
+            closed[0] = true;
             if (vd != null) { try { vd.release(); } catch (Throwable ignored) {} }
             if (reader != null) { try { reader.close(); } catch (Throwable ignored) {} }
         }

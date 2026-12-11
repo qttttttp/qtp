@@ -23,6 +23,8 @@ public abstract class TinyHttpServer {
     private ServerSocket serverSocket;
     private ExecutorService pool;
     private volatile boolean running = false;
+    /** 监听已被系统/厂商管控关闭（hibernation close sockets）后置位，等上层重建。 */
+    private volatile boolean dead = false;
 
     protected TinyHttpServer(int port) {
         this.port = port;
@@ -30,6 +32,12 @@ public abstract class TinyHttpServer {
 
     public int port() {
         return port;
+    }
+
+    /** 监听是否仍然有效（端口还在 accept）。被系统休眠关掉 socket 后返回 false。 */
+    public boolean isAlive() {
+        ServerSocket ss = serverSocket;
+        return running && !dead && ss != null && !ss.isClosed() && ss.isBound();
     }
 
     public void start() throws IOException {
@@ -60,9 +68,11 @@ public abstract class TinyHttpServer {
 
     private class AcceptLoop implements Runnable {
         public void run() {
+            int errs = 0;
             while (running) {
                 try {
                     final Socket s = serverSocket.accept();
+                    errs = 0;
                     try {
                         pool.execute(new Runnable() {
                             public void run() {
@@ -76,7 +86,19 @@ public abstract class TinyHttpServer {
                         try { s.close(); } catch (IOException ignored) {}
                     }
                 } catch (IOException e) {
-                    if (running) L.e("accept :" + port + " -> " + e);
+                    if (!running) break;
+                    ServerSocket ss = serverSocket;
+                    // 休眠被 close sockets 后，底层 fd 已关但 ServerSocket 对象未必标记 isClosed，
+                    // 所以再加「连续 5 次快速失败」兜底：此时 accept 会毫秒级返回异常。
+                    if (ss == null || ss.isClosed() || ++errs >= 5) {
+                        // 典型场景：华为 hibernation 的「close sockets」把所有 fd 关掉，
+                        // 此时 accept 会一直抛异常。旧代码会 while(running) 空转刷日志烧 CPU；
+                        // 现在直接退出，由 HtService 的端口巡检重建监听。
+                        dead = true;
+                        L.w("端口 " + port + " 监听已被系统关闭（休眠/管控），等待自动重建");
+                        break;
+                    }
+                    L.e("accept :" + port + " -> " + e);
                 } catch (Throwable t) {
                     // 任何非 IO 异常都只记录，保证 accept 循环继续存活
                     if (running) L.e("accept 异常 :" + port + " -> " + t);

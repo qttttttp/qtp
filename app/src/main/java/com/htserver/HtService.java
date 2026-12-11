@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 import java.util.Locale;
 
@@ -33,6 +34,10 @@ public class HtService extends Service {
     private ImageServer imgServer;
     private volatile boolean inited = false;
 
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private volatile boolean watchdogOn = true;
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -41,9 +46,10 @@ public class HtService extends Service {
         startForeground(1, buildNotification());
 
         // 构建标记：用于确认安装的 APK 是否为最新版（旧版日志里没有这一行）。
-        L.i("======== ht服务端构建 2025-12-11c ========");
-        L.i("包含：自动申请截屏授权 / 固定投影保活 / 可选单端口 / 初始化移出主线程 / 主界面压缩留白");
+        L.i("======== ht服务端构建 2025-12-11d ========");
+        L.i("包含：自动截屏授权 / 固定保活 / 单端口 / 初始化移主线程 / 唤醒锁 / 端口自愈 / 截图关流噪声修复");
         L.i("服务启动，后台检测设备能力（不阻塞主线程，避免被系统判 App Freeze）…");
+        startWatchdog();
         new Thread(new Runnable() {
             public void run() { initAll(); }
         }, "ht-init").start();
@@ -64,6 +70,7 @@ public class HtService extends Service {
             dispatcher = new CommandDispatcher(this, e);
             startServers();
             inited = true;
+            acquireLocks();
         } catch (Throwable t) {
             L.e("服务初始化失败: " + t);
         }
@@ -107,6 +114,86 @@ public class HtService extends Service {
         }
     }
 
+    /**
+     * 持 CPU / WiFi 唤醒锁：尽量让进程不进入深度休眠。
+     * 注意：这挡不住 Doze 与厂商 hibernation（它们不看应用锁），但能避免 WiFi 省电导致
+     * 的「人还在、端口却连不上」，也减少休眠→恢复的抖动。
+     */
+    private void acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "htserver:cpu");
+                    wakeLock.setReferenceCounted(false);
+                    wakeLock.acquire();
+                }
+            }
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "htserver:wifi");
+                    wifiLock.setReferenceCounted(false);
+                    wifiLock.acquire();
+                }
+            }
+            L.i("已持有 CPU / WiFi 唤醒锁（减少休眠断连）");
+        } catch (Throwable t) {
+            L.w("获取唤醒锁失败: " + t);
+        }
+    }
+
+    private void releaseLocks() {
+        try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Throwable ignored) {}
+        wakeLock = null;
+        wifiLock = null;
+    }
+
+    /**
+     * 端口巡检：厂商 hibernation 的 close sockets 会把监听 fd 一起关掉，
+     * 此时 accept 线程已退出、端口表面还在但没人 accept（客户端「连上了没响应」）。
+     * 每 15 秒检查一次，发现失效就重建监听，用户不用手动点「重启服务」。
+     */
+    private void startWatchdog() {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                L.i("端口巡检已启动（15 秒一次，休眠断连后自动重建）");
+                long lastInitTry = 0;
+                while (watchdogOn) {
+                    try { Thread.sleep(15000); } catch (InterruptedException e) { break; }
+                    if (!watchdogOn) break;
+                    if (!inited) {
+                        // 初始化异常（detect 卡住/端口占用）时别死等，定期重试
+                        if (System.currentTimeMillis() - lastInitTry > 15000) {
+                            lastInitTry = System.currentTimeMillis();
+                            L.w("初始化尚未完成，重试一次…");
+                            initAll();
+                        }
+                        continue;
+                    }
+                    try {
+                        boolean single = Prefs.cmdPort(HtService.this) == Prefs.imgPort(HtService.this);
+                        boolean cmdOk = cmdServer != null && cmdServer.isAlive();
+                        boolean imgOk = single || (imgServer != null && imgServer.isAlive());
+                        if (!cmdOk || !imgOk) {
+                            L.w("端口巡检：命令" + (cmdOk ? "正常" : "失效")
+                                    + " / 图片" + (single ? "（单端口）" : (imgOk ? "正常" : "失效"))
+                                    + "，正在重建监听…");
+                            startServers();
+                            if (cmdServer != null && cmdServer.isAlive()) L.i("端口已恢复");
+                        }
+                    } catch (Throwable e) {
+                        L.w("端口巡检异常: " + e);
+                    }
+                }
+            }
+        }, "ht-watchdog");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private synchronized void stopServers() {
         if (cmdServer != null) {
             cmdServer.stop();
@@ -131,6 +218,8 @@ public class HtService extends Service {
 
     @Override
     public void onDestroy() {
+        watchdogOn = false;
+        releaseLocks();
         stopServers();
         instance = null;
         L.i("服务已停止");

@@ -68,6 +68,8 @@ public class MainActivity extends Activity {
     public static String foreClipCache() { return sForeClip; }
 
     private TextView log;
+    private ScrollView logSv;
+    private String lastLogText = "";
     private EditText cmdPortEt;
     private EditText imgPortEt;
     private Button modeBtn;
@@ -284,10 +286,14 @@ public class MainActivity extends Activity {
         log = new TextView(this);
         log.setTextSize(11);
         log.setTextIsSelectable(true);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(log, new ScrollView.LayoutParams(-1, -2));
-        root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        logSv = new ScrollView(this);
+        logSv.addView(log, new ScrollView.LayoutParams(-1, -2));
+        root.addView(logSv, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        // 保持屏幕常亮：日志里出现过「front app goes to D screen off」后立刻被 hibernation
+        // 判为不可见并 doze，导致端口被 close sockets。App 在前台期间不让屏幕熄灭，
+        // 既避开这条链路，也方便用户在电视上盯日志。
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         HtService.start(this);
         refresh();
         handler.postDelayed(tick, 1000);
@@ -448,7 +454,13 @@ public class MainActivity extends Activity {
 
         channelBtn.setText("通道 " + channelShort(Prefs.inputChannel(this)));
 
-        log.setText(L.snapshot());
+        // 只在内容变化时 setText：每秒全量重设 300 行会白耗主线程，也会把用户滚动位置顶回顶部
+        String cur = L.snapshot();
+        if (!cur.equals(lastLogText)) {
+            lastLogText = cur;
+            log.setText(cur);
+            if (logSv != null) logSv.fullScroll(View.FOCUS_DOWN);
+        }
     }
 
     /**
