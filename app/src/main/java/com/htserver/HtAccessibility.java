@@ -443,6 +443,26 @@ public class HtAccessibility extends AccessibilityService {
         return swipe(cx - dx / 2, cy - dy / 2, cx + dx / 2, cy + dy / 2, 260);
     }
 
+    /**
+     * 亮度手势：OK影视 / FongMi 播放器全屏时，屏幕**左侧**上下滑 = 调亮度
+     * （右侧上下滑是音量；水平滑是进度，所以必须纯竖直、且落在左侧 1/4 内）。
+     * 播放器的判定（TouchInput.selectScrollAction / adjustBrightness）：
+     *   起点 x 在「左 1/4」或「右 1/4」才认；水平位移 ≥ 垂直位移就变成拖动进度；
+     *   亮度增量 = deltaY * 2 / 视频高度，所以一次 8% 屏高的滑动 ≈ 16% 亮度。
+     * 只能走系统手势注入：播放器不暴露亮度会话命令，也不监听亮度按键。
+     */
+    public boolean brightnessSwipe(int dir) {
+        if (instance == null || Build.VERSION.SDK_INT < 24) return false;
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        float w = dm.widthPixels, h = dm.heightPixels;
+        float x = Math.max(48f, w * 0.18f);         // 左侧 18%：在「左侧 1/4」手势区内，又避开 24dp 边缘禁手势区
+        float dy = Math.max(60f, h * 0.08f);        // 源码 deltaY*2/h → 8% 屏高 ≈ 每次 16% 亮度
+        float cy = h / 2f;
+        float y1 = dir > 0 ? cy + dy / 2f : cy - dy / 2f;
+        float y2 = dir > 0 ? cy - dy / 2f : cy + dy / 2f;
+        return swipe(x, y1, x, y2, 240);
+    }
+
     private int scrollAction(int dir) {
         if (dir == 0) return AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
         if (dir == 1) return AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;

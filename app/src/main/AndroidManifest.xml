@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- 悬浮窗：用于读剪贴板时临时取得窗口焦点（Android 10+ 只有前台应用能读剪贴板） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 全局亮度：写 Settings.System.SCREEN_BRIGHTNESS 需要用户单独授权 -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.SYSTEM_OVERLAY_WINDOW" />
     <!-- 关闭应用：结束后台进程（normal 权限，安装即授予；未声明会抛 SecurityException） -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />

@@ -502,7 +502,8 @@ public class MainActivity extends Activity {
         final String[] items = {
                 "应用详情（自启动 / 后台弹窗 / 省电）",
                 "通知使用权（用会话控制 OK影视 播放）",
-                "无障碍设置"
+                "无障碍设置",
+                "修改系统设置（全局亮度 ~亮度~sys）"
         };
         new AlertDialog.Builder(this)
                 .setTitle("权限设置")
@@ -510,10 +511,28 @@ public class MainActivity extends Activity {
                     public void onClick(android.content.DialogInterface d, int which) {
                         if (which == 0) openAppDetails();
                         else if (which == 1) openNotificationAccess();
-                        else openAccessibility();
+                        else if (which == 2) openAccessibility();
+                        else openWriteSettings();
                     }
                 })
                 .show();
+    }
+
+    /** 打开「修改系统设置」授权页：全局亮度 ~亮度~sys 需要 WRITE_SETTINGS。 */
+    private void openWriteSettings() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } else {
+                openAppDetails();
+            }
+            toast("请给「ht服务端」打开「修改系统设置」");
+        } catch (Throwable t) {
+            toast("无法打开系统设置授权页：" + t);
+        }
     }
 
     /** 打开「通知使用权」列表：开启后服务端才能拿到 MediaSession 控制播放。 */

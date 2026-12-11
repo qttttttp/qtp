@@ -84,12 +84,13 @@ public final class CommandDispatcher {
         // 截图请求据此等待画面稳定，避免截到点击前的旧画面。
         boolean visual = "点击".equals(name) || "滑动".equals(name) || "右击".equals(name)
                 || "输入".equals(name) || "设输入".equals(name) || "应用开".equals(name) || "切换输入法".equals(name)
-                || "发剪贴".equals(name);
+                || "发剪贴".equals(name) || "亮度".equals(name);
         if (visual) synchronized (visualLock) { visualChanging = true; }
         try {
             if ("按键".equals(name)) return doKey(arg);
             if ("点击".equals(name)) return doClick(arg);
             if ("滑动".equals(name)) return doSwipe(arg);
+            if ("滑动方向".equals(name)) return doSwipeDir(arg);
             if ("右击".equals(name)) return doRightClick();
             if ("输入".equals(name)) return doInput(arg);
             if ("设输入".equals(name)) return doSetInput(arg);
@@ -102,6 +103,7 @@ public final class CommandDispatcher {
             if ("收剪贴".equals(name)) return doGetClip();
             if ("亮屏".equals(name)) return noRoot.wakeScreen();
             if ("媒体".equals(name)) return MediaControl.command(ctx, arg);
+            if ("亮度".equals(name)) return doBrightness(arg);
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);
@@ -207,6 +209,62 @@ public final class CommandDispatcher {
             return "ERR: 无可用滑动引擎";
         } catch (NumberFormatException e) {
             return "ERR: 滑动坐标不是数字";
+        }
+    }
+
+    /**
+     * 亮度：转发给播放器自己的左侧上下滑手势。
+     * 参数：+ / - （默认 +）；也可写数字表示连滑几次，如 3、-3。
+     */
+    private String doBrightness(String arg) {
+        String a = arg == null ? "" : arg.trim();
+        // sys60 / sys+10 / sys-10 / sysget：写全局系统亮度（等价于 OK影视 看到的「手机亮度」）
+        if (a.regionMatches(true, 0, "sys", 0, 3)) return SystemBrightness.command(ctx, a.substring(3));
+        if (a.equalsIgnoreCase("get")) return SystemBrightness.get(ctx);
+        boolean up = !(a.startsWith("-") || a.equalsIgnoreCase("down") || a.equalsIgnoreCase("minus"));
+        int times = 1;
+        try {
+            String num = a.startsWith("+") || a.startsWith("-") ? a.substring(1) : a;
+            int n = Integer.parseInt(num);
+            if (n >= 1 && n <= 20) times = n;
+        } catch (Exception ignored) {
+        }
+        String last = "";
+        for (int k = 0; k < times; k++) {
+            last = noRoot.brightness(up ? 1 : -1);
+            if (last.startsWith("ERR")) break;
+            if (k + 1 < times) {
+                try { Thread.sleep(180); } catch (InterruptedException ignored) { }
+            }
+        }
+        return last;
+    }
+
+    /**
+     * 方向滑动：坐标按**服务端（电视）**的真实分辨率算，客户端不用知道自己屏幕多大。
+     * 与旧版客户端按手机屏幕算绝对坐标不同，4K 电视上也能按同样比例滑动。
+     */
+    private String doSwipeDir(String arg) {
+        String a = arg == null ? "" : arg.trim();
+        boolean up = a.equals("上") || a.equalsIgnoreCase("up");
+        boolean down = a.equals("下") || a.equalsIgnoreCase("down");
+        boolean left = a.equals("左") || a.equalsIgnoreCase("left");
+        boolean right = a.equals("右") || a.equalsIgnoreCase("right");
+        if (!up && !down && !left && !right)
+            return "ERR: 滑动方向应为 上/下/左/右（收到 " + a + "）";
+        try {
+            android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            int w = dm.widthPixels, h = dm.heightPixels;
+            int cx = w / 2, cy = h / 2;
+            int r = (int) (Math.min(w, h) * 0.25);
+            int x1 = cx, y1 = cy, x2 = cx, y2 = cy;
+            if (up) { y1 = cy + r; y2 = cy - r; }
+            else if (down) { y1 = cy - r; y2 = cy + r; }
+            else if (left) { x1 = cx + r; x2 = cx - r; }
+            else { x1 = cx - r; x2 = cx + r; }
+            return doSwipe(x1 + " " + y1 + " " + x2 + " " + y2 + " 200");
+        } catch (Throwable t) {
+            return "ERR: 取屏幕分辨率失败 " + t;
         }
     }
 

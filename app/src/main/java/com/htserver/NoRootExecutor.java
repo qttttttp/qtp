@@ -222,6 +222,18 @@ public final class NoRootExecutor {
         }
     }
 
+    /**
+     * 亮度：OK影视 / FongMi 全屏播放时，屏幕**左侧**上下滑就是调亮度
+     * （右侧上下滑是音量、水平滑是进度）。App 没有亮度按键、会话里也没有亮度命令，
+     * 唯一通道就是把这个手势用系统手势注入重放一遍。
+     */
+    public String brightness(int dir) {
+        HtAccessibility a = HtAccessibility.get();
+        if (a == null) return "ERR: 需要开启无障碍服务才能模拟亮度手势（播放器只认左侧上下滑）";
+        if (!a.brightnessSwipe(dir)) return "ERR: 亮度手势注入失败（需安卓 7.0+ 且无障碍可用）";
+        return dir > 0 ? "OK(亮度+ 左侧上滑)" : "OK(亮度- 左侧下滑)";
+    }
+
     private String global(int action, String label) {
         HtAccessibility a = HtAccessibility.get();
         if (a == null) return "ERR: 无障碍服务未开启，无法执行「" + label + "」";
