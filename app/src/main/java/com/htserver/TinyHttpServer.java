@@ -120,6 +120,7 @@ public abstract class TinyHttpServer {
 
             String contentType = "";
             int contentLength = 0;
+            boolean chunked = false;
             String line;
             while ((line = readLine(in)) != null && line.length() > 0) {
                 String low = line.toLowerCase(Locale.US);
@@ -130,6 +131,8 @@ public abstract class TinyHttpServer {
                     }
                 } else if (low.startsWith("content-type:")) {
                     contentType = line.substring(line.indexOf(':') + 1).trim();
+                } else if (low.startsWith("transfer-encoding:") && low.contains("chunked")) {
+                    chunked = true;
                 }
             }
             if (contentLength < 0) contentLength = 0;
@@ -137,12 +140,21 @@ public abstract class TinyHttpServer {
             int maxBody = (rawPathHas(method, path, "/f/upload")) ? (512 * 1024 * 1024) : (1024 * 1024);
             if (contentLength > maxBody) contentLength = maxBody;
 
-            byte[] bodyBytes = new byte[contentLength];
-            int off = 0;
-            while (off < contentLength) {
-                int n = in.read(bodyBytes, off, contentLength - off);
-                if (n < 0) break;
-                off += n;
+            byte[] bodyBytes;
+            int off;
+            if (chunked) {
+                // 分块传输：客户端的 HttpURLConnection 在拿不到文件大小时会自动用 chunked，
+                // 旧代码只看 Content-Length → 读到 0 字节却仍然回 OK，表现为「上传成功但文件是空的」。
+                bodyBytes = readChunked(in, maxBody);
+                off = bodyBytes.length;
+            } else {
+                bodyBytes = new byte[contentLength];
+                off = 0;
+                while (off < contentLength) {
+                    int n = in.read(bodyBytes, off, contentLength - off);
+                    if (n < 0) break;
+                    off += n;
+                }
             }
             // 文本命令才解码为 String；大二进制（文件上传）只保留原始字节，避免 UTF-8 解码浪费/OOM
             String body = (off <= 256 * 1024)
@@ -200,6 +212,40 @@ public abstract class TinyHttpServer {
         }
         if (b == -1 && baos.size() == 0) return null;
         return baos.toString("UTF-8");
+    }
+
+    /** 读取 chunked 请求体：每块 "长度(十六进制)[;扩展]\r\n 数据 \r\n"，以 0 长度块结束。 */
+    private static byte[] readChunked(InputStream in, int max) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        while (true) {
+            String szLine = readLine(in);
+            if (szLine == null) break;
+            szLine = szLine.trim();
+            if (szLine.length() == 0) continue;
+            int semi = szLine.indexOf(';');
+            if (semi >= 0) szLine = szLine.substring(0, semi);
+            int size;
+            try {
+                size = Integer.parseInt(szLine.trim(), 16);
+            } catch (NumberFormatException e) {
+                break;
+            }
+            if (size <= 0) {
+                readLine(in); // 末尾空行
+                break;
+            }
+            byte[] buf = new byte[size];
+            int off = 0;
+            while (off < size) {
+                int n = in.read(buf, off, size - off);
+                if (n < 0) break;
+                off += n;
+            }
+            if (off > 0) out.write(buf, 0, off);
+            readLine(in); // 块尾 CRLF
+            if (out.size() > max) break;
+        }
+        return out.toByteArray();
     }
 
     private static void parseParams(String s, Map<String, String> out) {

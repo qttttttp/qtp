@@ -48,8 +48,8 @@ public class HtService extends Service {
         startForeground(1, buildNotification());
 
         // 构建标记：用于确认安装的 APK 是否为最新版（旧版日志里没有这一行）。
-        L.i("======== ht服务端构建 2025-12-11o ========");
-        L.i("包含：文件仓库(sdcard全盘/所有文件访问/apk安装) / 媒体会话控制 / 亮屏(来电式全屏通知) / 自动截屏授权 / 固定保活 / 单端口 / 端口自愈");
+        L.i("======== ht服务端构建 2025-12-12p ========");
+        L.i("包含：文件仓库(chunked上传/绝对路径回执/sdcard全盘/apk安装) / 媒体会话控制 / 亮屏(来电式全屏通知) / 自动截屏授权 / 固定保活 / 单端口 / 端口自愈");
         L.i("服务启动，后台检测设备能力（不阻塞主线程，避免被系统判 App Freeze）…");
         startWatchdog();
         new Thread(new Runnable() {

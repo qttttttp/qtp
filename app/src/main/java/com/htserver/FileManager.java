@@ -148,21 +148,28 @@ public final class FileManager {
         return p.replace('\\', '/');
     }
 
-    /** 上传：写字节到 root/rel（自动建父目录）。返回人可读结果。 */
+    /** 上传：写字节到 root/rel（自动建父目录）。返回人可读结果（带落盘绝对路径，便于客户端定位）。 */
     public String write(String rel, byte[] data) {
         File f = resolve(rel);
         if (f == null) return "ERR: 非法路径（拒绝绝对路径/..）";
         if (data == null) data = new byte[0];
         try {
             File parent = f.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
+            if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
+                return "ERR: 建目录失败 " + parent.getAbsolutePath();
+            }
             FileOutputStream fos = new FileOutputStream(f);
-            try { fos.write(data); } finally { fos.close(); }
-            L.i("文件上传 " + relative(root(), f) + " (" + data.length + "B)");
-            return "OK(已保存 " + relative(root(), f) + " · " + data.length + "B)";
+            try { fos.write(data); fos.flush(); } finally { fos.close(); }
+            long len = f.length();
+            if (len != data.length) {
+                L.e("文件写入不完整 " + f.getAbsolutePath() + " 期望 " + data.length + "B 实际 " + len + "B");
+                return "ERR: 写入不完整（收到 " + data.length + "B / 落盘 " + len + "B）" + f.getAbsolutePath();
+            }
+            L.i("文件上传 " + f.getAbsolutePath() + " (" + len + "B)");
+            return "OK(已保存 " + f.getAbsolutePath() + " · " + len + "B)";
         } catch (Throwable t) {
             L.e("文件上传失败 " + rel + ": " + t);
-            return "ERR: 写入失败 " + t;
+            return "ERR: 写入失败 " + t + " @" + f.getAbsolutePath();
         }
     }
 

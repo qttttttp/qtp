@@ -1069,3 +1069,30 @@ root 模式下仍走真实 keyevent，效果最好。失败时返回提示会说
 
 验证：日志首行 `2025-12-11o`；`文件仓库根目录: /storage/emulated/0（sdcard全盘）` 即权限已生效；
 客户端文件视角应能看到整个 sdcard 的目录树。
+
+## 文件通道修复：chunked 上传 / 空包拒绝 / 绝对路径回执（2025-12-12p）
+
+客户端反馈「提示上传成功，电视上却找不到文件」「下载提示成功但手机没有文件」，逐项排查后修了三处：
+
+1. **chunked 请求体支持（关键）**
+   - 旧版 `TinyHttpServer` 只按 `Content-Length` 读 body。客户端的 `HttpURLConnection`
+     在拿不到精确长度时会自动改用 `Transfer-Encoding: chunked`，此时 `contentLength=0`，
+     服务端读到 0 字节仍执行 `write()` → 落一个 0 字节文件并回 `OK`，
+     表现就是「上传成功但文件是空的/找不到」。
+   - 现在解析 `Transfer-Encoding: chunked`，按块长度拼出完整 body（上限沿用 512MB）。
+2. **空 body 明确报错**
+   - `/f/upload` 收到 0 字节直接返回 `400 ERR: 收到 0 字节（请求体为空，客户端未发送文件内容）`，
+     不再静默写 0 字节文件。
+   - 缺少 `p` 参数也直接 400，而不是写到一个空路径。
+3. **回执带绝对路径 + 落盘校验**
+   - `FileManager.write()` 写完后校验 `File.length()` 与收到的字节数，不一致返回
+     `ERR: 写入不完整（收到 xB / 落盘 yB）<绝对路径>`；
+   - 成功回执由相对路径改为**绝对路径**：`OK(已保存 /storage/emulated/0/Download/a.apk · 12345B)`，
+     客户端直接显示，用户在电视文件管理器里能按路径找到；
+   - 日志新增「收到上传 p=... body=...B」「下载 p (nB)」「下载失败，文件不存在: p @根目录」，
+     排查时一眼能看出是路径问题还是权限问题（根目录若为 `Android/data/com.htserver/files`
+     说明没开「所有文件访问」）。
+4. 下载 404 回包附带仓库根目录，便于确认是否根目录不一致。
+
+验证：日志首行 `2025-12-12p`；上传后电视端日志出现
+`收到上传 p=Download/a.apk body=12345B` 与 `文件上传 /storage/emulated/0/Download/a.apk (12345B)`。

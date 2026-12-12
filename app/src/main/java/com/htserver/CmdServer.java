@@ -54,14 +54,29 @@ public final class CmdServer extends TinyHttpServer {
         if ("GET".equalsIgnoreCase(method) && "/f/download".equals(path)) {
             if (files == null) return Response.text(503, "no file manager");
             String p = params.get("p");
+            if (p == null || p.trim().length() == 0) return Response.text(400, "ERR: 缺少 p 参数");
             byte[] data = files.read(p);
-            if (data == null) return Response.text(404, "not found");
+            if (data == null) {
+                L.w("下载失败，文件不存在: " + p + " @" + files.root().getAbsolutePath());
+                return Response.text(404, "not found: " + p + "（仓库根目录 " + files.root().getAbsolutePath() + "）");
+            }
+            L.i("下载 " + p + " (" + data.length + "B)");
             return Response.raw(200, "application/octet-stream", data);
         }
         // 文件上传：POST /f/upload?p=<相对路径>  body=二进制 → 保存；apk 按配置安装
         if ("POST".equalsIgnoreCase(method) && "/f/upload".equals(path)) {
             if (files == null) return Response.text(503, "no file manager");
             String p = params.get("p");
+            if (p == null || p.trim().length() == 0) {
+                return Response.text(400, "ERR: 缺少 p 参数（上传目标路径为空）");
+            }
+            int got = (rawBody == null) ? 0 : rawBody.length;
+            L.i("收到上传 p=" + p + " body=" + got + "B");
+            if (got == 0) {
+                // 旧版本客户端偶尔没把文件内容发上来（chunked / 长度未知），
+                // 直接落 0 字节文件会让人以为「上传成功却没文件」，这里明确报错。
+                return Response.text(400, "ERR: 收到 0 字节（请求体为空，客户端未发送文件内容）");
+            }
             String saved = files.write(p, rawBody);
             if (saved.startsWith("ERR")) return Response.text(400, saved);
             // apk 立即安装（保留上传结果 + 安装结果）
