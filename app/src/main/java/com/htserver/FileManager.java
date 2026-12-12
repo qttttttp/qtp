@@ -29,8 +29,10 @@ import java.io.IOException;
  */
 public final class FileManager {
     public static final String AUTHORITY = "com.htserver.fileprovider";
-    /** 列表文件数上限，防止遍历整个 sdcard 时结果过大 / 界面卡死。 */
+    /** 列表返回的文件数上限，防止结果过大 / 客户端卡死。 */
     private static final int MAX_LIST = 6000;
+    /** 遍历时最多收集多少个文件（最终还会按深度排序截取前 MAX_LIST）。 */
+    private static final int MAX_SCAN = 30000;
 
     private final Context ctx;
 
@@ -107,36 +109,73 @@ public final class FileManager {
         return f;
     }
 
-    /** 列出仓库内所有文件（扁平）。JSON: {"ok":true,"root":"..","mode":"..","files":[{"p":"..","s":123},..]} */
+    /** 遍历到的候选文件（带深度，用于「浅层优先」截断）。 */
+    private static final class Item {
+        final String rel;
+        final long size;
+        final int depth;
+        Item(String r, long s, int d) { rel = r; size = s; depth = d; }
+    }
+
+    /**
+     * 列出仓库内文件（扁平）。
+     * JSON: {"ok":true,"root":"..","mode":"..","truncated":false,"files":[{"p":"..","s":123},..]}
+     *
+     * 为什么不再「深度优先取前 6000 个」：sdcard 下 Android/data、Android/obb 这类目录
+     * 往往有上万个缓存文件，按字母序深度优先会把额度吃光，导致 Download、Movies 等
+     * 用户真正要传的目录一个都不返回（表现就是「电视端文件显示不全」）。
+     * 现在：跳过系统缓存/应用数据目录，且按路径深度排序后再截断，浅层文件优先返回。
+     */
     public String listJson() {
         File rp0 = root();
         StringBuilder sb = new StringBuilder();
         sb.append("{\"ok\":true,\"root\":").append(jstr(rp0.getAbsolutePath()))
-          .append(",\"mode\":").append(jstr(rootMode())).append(",\"files\":[");
-        java.util.List<String> items = new java.util.ArrayList<String>();
-        walk(rp0, rp0, items);
-        for (int i = 0; i < items.size(); i++) {
+          .append(",\"mode\":").append(jstr(rootMode()));
+        java.util.List<Item> all = new java.util.ArrayList<Item>();
+        walk(rp0, rp0, all, 0);
+        java.util.Collections.sort(all, new java.util.Comparator<Item>() {
+            public int compare(Item a, Item b) {
+                if (a.depth != b.depth) return a.depth < b.depth ? -1 : 1;
+                return a.rel.compareTo(b.rel);
+            }
+        });
+        boolean truncated = all.size() > MAX_LIST;
+        int n = Math.min(all.size(), MAX_LIST);
+        sb.append(",\"truncated\":").append(truncated ? "true" : "false").append(",\"files\":[");
+        for (int i = 0; i < n; i++) {
             if (i > 0) sb.append(',');
-            sb.append(items.get(i));
+            Item it = all.get(i);
+            sb.append("{\"p\":").append(jstr(it.rel)).append(",\"s\":").append(it.size).append('}');
         }
         sb.append("]}");
+        if (truncated) L.w("文件列表已达上限 " + MAX_LIST + "（共扫到 " + all.size() + " 个），部分未返回");
         return sb.toString();
     }
 
-    private void walk(File base, File dir, java.util.List<String> out) {
-        if (out.size() >= MAX_LIST) return;
+    /** 这些目录只装应用缓存/回收站垃圾，列出来既慢又会把额度吃光，直接跳过。 */
+    private static boolean skipDir(File base, File dir) {
+        String rel = relative(base, dir);
+        if (rel.equals("Android/data") || rel.equals("Android/obb")) return true;
+        String name = dir.getName();
+        return name.equals(".thumbnails") || name.equals(".trash")
+                || name.equals(".cache") || name.equals("LOST.DIR")
+                || name.equals("$RECYCLE.BIN");
+    }
+
+    private void walk(File base, File dir, java.util.List<Item> out, int depth) {
+        if (out.size() >= MAX_SCAN) return;
         File[] children = dir.listFiles();
         if (children == null) return;
         java.util.Arrays.sort(children, new java.util.Comparator<File>() {
             public int compare(File a, File b) { return a.getName().compareTo(b.getName()); }
         });
         for (File f : children) {
-            if (out.size() >= MAX_LIST) break;
+            if (out.size() >= MAX_SCAN) break;
             if (f.isDirectory()) {
-                walk(base, f, out);
+                if (skipDir(base, f)) continue;
+                walk(base, f, out, depth + 1);
             } else if (f.isFile()) {
-                String rel = relative(base, f);
-                out.add("{\"p\":" + jstr(rel) + ",\"s\":" + f.length() + "}");
+                out.add(new Item(relative(base, f), f.length(), depth));
             }
         }
     }

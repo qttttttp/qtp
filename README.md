@@ -1096,3 +1096,24 @@ root 模式下仍走真实 keyevent，效果最好。失败时返回提示会说
 
 验证：日志首行 `2025-12-12p`；上传后电视端日志出现
 `收到上传 p=Download/a.apk body=12345B` 与 `文件上传 /storage/emulated/0/Download/a.apk (12345B)`。
+
+## 列表「显示不全」修复：跳过系统缓存目录 + 浅层优先（2025-12-12q）
+
+**现象**：电视端文件列表只显示一部分，`Download`、`Movies` 等目录里的文件看不到。
+
+**原因**：旧 `walk()` 按字母序深度优先遍历，`Android/data`、`Android/obb` 下往往有上万个
+缓存文件，先把 `MAX_LIST=6000` 的额度吃光，后面 `Download` 等目录一个都进不了列表。
+
+**12q 改动**：
+1. 遍历时跳过纯缓存/垃圾目录：`Android/data`、`Android/obb`、`.thumbnails`、`.trash`、
+   `.cache`、`LOST.DIR`、`$RECYCLE.BIN`（这些目录不需要通过遥控传文件）。
+2. 收集到的候选文件按**路径深度升序**排序后再截断：浅层文件（sdcard 根、一级目录）
+   优先返回，深层目录不会再把额度挤光。
+3. 遍历上限 30000（防极端情况内存爆），返回上限仍是 6000；超过时回包带
+   `"truncated":true`，客户端会提示「已达列表上限，部分文件未显示」。
+
+验证（沙箱实测）：`Android/data` 下 800 个缓存文件 + `Download` 5 个 + `Movies` 1 个，
+旧逻辑返回的前几项全是缓存；12q 返回 `truncated=false, count=6`，
+`Download/下载测试0.apk`、`Movies/电影.mkv` 均在列表内，`Android/data`、`.thumbnails` 被跳过。
+
+客户端需 12ab+ 才会显示「列表上限」提示；只装服务端也能正常列出 Download 等目录。
