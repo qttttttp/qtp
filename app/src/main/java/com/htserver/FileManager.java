@@ -180,6 +180,63 @@ public final class FileManager {
         }
     }
 
+    /**
+     * 列出某个目录的「直接子项」（懒加载：客户端点开某目录才请求这一层）。
+     * rel 为相对 root 的路径，"" 表示根目录本身。
+     *
+     * JSON: {"ok":true,"path":"..","root":"..","mode":"..","items":[
+     *          {"n":"名字","d":true,"s":0,"t":1690000000000}, ..]}
+     *
+     * 只列一层，所以不会再出现「全盘扫描被 6000/8000 上限截断」的问题；
+     * 目录和文件都返回（d 区分），客户端按修改时间排。
+     */
+    public String listDirJson(String rel) {
+        String clean = (rel == null) ? "" : rel.trim().replace('\\', '/');
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        while (clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
+        File dir = clean.isEmpty() ? root() : resolve(clean);
+        if (dir == null) return "{\"ok\":false,\"err\":\"非法路径\"}";
+        if (!dir.isDirectory()) return "{\"ok\":false,\"err\":\"不是目录\"}";
+        File[] ch = dir.listFiles();
+        java.util.List<String> items = new java.util.ArrayList<String>();
+        if (ch != null) {
+            java.util.Arrays.sort(ch, new java.util.Comparator<File>() {
+                public int compare(File a, File b) {
+                    boolean da = a.isDirectory(), db = b.isDirectory();
+                    if (da != db) return da ? -1 : 1;
+                    return a.getName().compareToIgnoreCase(b.getName());
+                }
+            });
+            int n = 0;
+            for (File f : ch) {
+                if (n >= 20000) break;   // 单层两万项极端保护（正常目录远达不到）
+                String name = f.getName();
+                if (name.startsWith(".")) continue;
+                boolean isDir = f.isDirectory();
+                if (isDir) {
+                    if (skipDir(root(), f)) continue;
+                } else if (!f.isFile()) {
+                    continue;
+                }
+                items.add("{\"n\":" + jstr(name) + ",\"d\":" + (isDir ? "true" : "false")
+                        + ",\"s\":" + (isDir ? 0 : f.length())
+                        + ",\"t\":" + f.lastModified() + "}");
+                n++;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true,\"path\":").append(jstr(clean))
+          .append(",\"root\":").append(jstr(root().getAbsolutePath()))
+          .append(",\"mode\":").append(jstr(rootMode()))
+          .append(",\"items\":[");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(items.get(i));
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
     private static String relative(File base, File f) {
         String b = base.getAbsolutePath(), p = f.getAbsolutePath();
         if (p.startsWith(b)) p = p.substring(b.length());

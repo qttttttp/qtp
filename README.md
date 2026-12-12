@@ -1117,3 +1117,22 @@ root 模式下仍走真实 keyevent，效果最好。失败时返回提示会说
 `Download/下载测试0.apk`、`Movies/电影.mkv` 均在列表内，`Android/data`、`.thumbnails` 被跳过。
 
 客户端需 12ab+ 才会显示「列表上限」提示；只装服务端也能正常列出 Download 等目录。
+
+## 懒加载目录接口 GET /f/list（2025-12-12r）
+
+**背景**：客户端原来一次性拉全盘扁平列表，只能靠 6000/8000 上限保护，目录一大就「显示不全」。
+12r 增加按目录列举接口，客户端改为「点开哪个目录才请求哪个目录」。
+
+- `GET /f/list?p=<相对路径>`（`p` 为空 = sdcard 根）→ 只返回该目录的**直接子项**
+- 回包：
+  `{"ok":true,"path":"Download","root":"/storage/emulated/0","mode":"sdcard全盘","items":[{"n":"a.apk","d":false,"s":123,"t":1690000000000},..]}`
+  - `n` 名字、`d` 是否目录、`s` 字节数、`t` lastModified 毫秒
+- 单层 20000 项极端保护；继续跳过 `.thumbnails`、`.trash`、`.cache`、`LOST.DIR`、
+  `$RECYCLE.BIN` 以及 `Android/data`、`Android/obb`
+- 旧的 `k=~文件列表~` 全量列表仍保留（兼容旧客户端），新客户端不再调用
+
+**这样每层都是独立请求**：没有全局数量上限，深层文件不会因为前面的目录太长而被截掉；
+首屏也只需要一次 listdir，秒开。
+
+验证：沙箱直接调用 `FileManager.listDirJson("")` / `("Download")`，返回
+`sdcard` 根 3 个目录、`Download` 下 5 个中文 apk，`../etc` 返回 `{"ok":false,"err":"非法路径"}`。

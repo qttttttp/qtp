@@ -11,6 +11,7 @@ import java.util.Map;
  *
  * 文件仓库路由（与 ht遥控「文件」模块配套，路径映射见 FileManager）：
  *   POST /f/upload?p=<相对路径>  body=原始字节  → 保存文件（apk 保存后按配置安装）
+ *   GET  /f/list?p=<相对路径>    → 该目录直接子项 JSON（懒加载，点目录才请求）
  *   其余文件命令仍走通用 k= 通道：~文件列表~ / ~文件删除~ / ~文件安装~
  *   GET  /f/download?p=<相对路径> → 原始字节（二进制，供客户端下载）
  */
@@ -49,6 +50,12 @@ public final class CmdServer extends TinyHttpServer {
                                    Map<String, String> params, String body, byte[] rawBody) {
         if (imgRouter != null && isImageRequest(method, path)) {
             return imgRouter.handle(method, path, params, body);
+        }
+        // 目录列表（懒加载：客户端点开某个目录才请求这一层，避免全盘扫描）
+        if ("GET".equalsIgnoreCase(method) && "/f/list".equals(path)) {
+            if (files == null) return Response.text(503, "no file manager");
+            String p = params.get("p");
+            return Response.text(200, files.listDirJson(p == null ? "" : p));
         }
         // 文件下载：GET /f/download?p=<相对路径> → 原始字节
         if ("GET".equalsIgnoreCase(method) && "/f/download".equals(path)) {
