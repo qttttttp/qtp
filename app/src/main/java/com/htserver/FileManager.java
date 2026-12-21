@@ -321,15 +321,36 @@ public final class FileManager {
      * 安装 apk：有 root 用 pm install -r（静默）；否则用 FileProvider content Uri 弹系统安装界面。
      * rel 必须先 write 到仓库。返回人可读结果。
      */
+    /**
+     * 安装 apk。
+     *
+     * <p>关键坑：绝对不能把 {@code /storage/emulated/0/...} 这种 sdcard 路径直接交给
+     * {@code pm install}。pm install 由 system_server 执行，在 SELinux 下读不到 fuse
+     * 挂载的文件，日志会报：
+     * <pre>
+     * avc: denied { read } for scontext=u:r:system_server:s0 tcontext=u:object_r:fuse:s0
+     * Error: Unable to open file: /storage/emulated/0/Download/x.apk
+     * </pre>
+     * 正解是先用 root 复制到 /data/local/tmp（shell 域可读，adb install 也走这个目录），
+     * 再从那里 install，装完立即删除临时文件。
+     */
     public String installApk(String rel) {
         File f = resolve(rel);
         if (f == null || !f.isFile()) return "ERR: apk 文件不存在";
         String path = f.getAbsolutePath();
-        // root：静默安装
-        String out = Shell.exec("pm install -r '" + path.replace("'", "'\\''") + "'", 60000);
+        // root：静默安装（先搬进 /data/local/tmp 再装，绕开 fuse 的 SELinux 读限制）
+        String tmp = "/data/local/tmp/htinst_" + System.currentTimeMillis() + ".apk";
+        String out = Shell.exec(
+                "cp " + shQuote(path) + " " + shQuote(tmp) + " 2>&1"
+                        + " && pm install -r -t " + shQuote(tmp) + " 2>&1"
+                        + "; rm -f " + shQuote(tmp),
+                180000);
         String low = out == null ? "" : out.toLowerCase(java.util.Locale.US);
-        if (!low.contains("permission denied") && !low.contains("not permitted")
-                && !low.contains("failure") && !low.startsWith("[")) {
+        boolean ok = low.contains("success")
+                || (low.contains("installed") && !low.contains("failure"));
+        boolean denied = low.contains("permission denied") || low.contains("not permitted")
+                || low.contains("operation not allowed");
+        if (ok && !denied) {
             L.i("apk 静默安装成功 " + rel + ": " + out.trim());
             return "OK(apk 已安装：" + rel + (out.trim().isEmpty() ? "" : " · " + out.trim()) + ")";
         }
@@ -353,6 +374,21 @@ public final class FileManager {
             return "ERR: 安装失败（无 root 且无法弹安装界面）" + t;
         }
     }
+
+    /**
+     * POSIX 单引号转义，含空格/中文/单引号的路径都能安全传给 sh。
+     * 用字符码构造，避免在源码里写出难读的反斜杠序列。
+     */
+    private static String shQuote(String s) {
+        String q = String.valueOf(SQ_CH);
+        String esc = String.valueOf(SQ_CH) + String.valueOf(BS_CH) + String.valueOf(SQ_CH) + String.valueOf(SQ_CH);
+        return q + (s == null ? "" : s.replace(q, esc)) + q;
+    }
+
+    /** 单引号字符。 */
+    private static final char SQ_CH = 39;
+    /** 反斜杠字符。 */
+    private static final char BS_CH = 92;
 
     /** JSON 字符串转义（含引号/反斜杠/控制字符）。 */
     private static String jstr(String s) {

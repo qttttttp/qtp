@@ -86,12 +86,16 @@ public final class DmServer {
     public DmServer(Context ctx) {
         this.ctx = ctx.getApplicationContext();
         this.port = Prefs.dlnaPort(this.ctx);
+        // UPnP 规范：UDN / ST / USN 一律必须是 "uuid:" 前缀的 128 位 UUID 形式。
+        // 少这个前缀的话，控制端拉到 description.xml 后比对 UDN 与 SSDP 里的 USN 失败，
+        // 会直接把设备丢掉 —— 表现为「SSDP 有响应但投屏列表里始终找不到设备」。
         String u = Prefs.dlnaUuid(this.ctx);
-        if (u == null || u.length() == 0) {
-            u = UUID.randomUUID().toString();
-            Prefs.setDlnaUuid(this.ctx, u);
-        }
-        this.uuid = u;
+        if (u == null) u = "";
+        u = u.trim();
+        if (u.startsWith("uuid:")) u = u.substring(5).trim();
+        if (u.length() == 0) u = UUID.randomUUID().toString();
+        Prefs.setDlnaUuid(this.ctx, u);
+        this.uuid = "uuid:" + u;
         String name = Prefs.dlnaName(this.ctx);
         if (name == null || name.trim().length() == 0) name = "ht-server 投屏";
         this.friendly = name;
@@ -299,13 +303,16 @@ public final class DmServer {
                     RCS_TYPE,
                     CMS_TYPE };
             for (String st : sts) {
+                // UPnP 规范：USN = ST（当 ST 本身是 uuid 时）或 UDN::ST
+                String usn = st.startsWith("uuid:") ? st : (uuid + "::" + st);
                 String resp = "HTTP/1.1 200 OK\r\n"
                         + "CACHE-CONTROL: max-age=1800\r\n"
+                        + "DATE: " + httpDate() + "\r\n"
                         + "EXT:\r\n"
                         + "LOCATION: " + descUrl() + "\r\n"
-                        + "SERVER: Android/ht-server UPnP/1.0 DMR/1.0\r\n"
+                        + "SERVER: Android/9.1 UPnP/1.0 ht-server/1.0\r\n"
                         + "ST: " + st + "\r\n"
-                        + "USN: " + (st.equals("upnp:rootdevice") ? (uuid + "::upnp:rootdevice") : st) + "\r\n"
+                        + "USN: " + usn + "\r\n"
                         + "BOOTID.UPNP.ORG: 1\r\n"
                         + "CONFIGID.UPNP.ORG: 1\r\n"
                         + "\r\n";
@@ -324,23 +331,23 @@ public final class DmServer {
             if (ssdpSock == null) return;
             String[] nts = { "upnp:rootdevice", DEVICE_TYPE, AVT_TYPE, RCS_TYPE, CMS_TYPE };
             for (String nt : nts) {
+                String usn = uuid + "::" + nt;
                 StringBuilder sb = new StringBuilder();
-                sb.append(byebye ? "NOTIFY * HTTP/1.1\r\n" : "NOTIFY * HTTP/1.1\r\n");
+                sb.append("NOTIFY * HTTP/1.1\r\n");
                 sb.append("HOST: ").append(SSDP_ADDR).append(':').append(SSDP_PORT).append("\r\n");
                 if (byebye) {
                     sb.append("NT: ").append(nt).append("\r\n");
                     sb.append("NTS: ssdp:byebye\r\n");
-                    sb.append("USN: ").append(nt.equals("upnp:rootdevice")
-                            ? (uuid + "::upnp:rootdevice") : nt).append("\r\n");
+                    sb.append("USN: ").append(usn).append("\r\n");
                 } else {
                     sb.append("CACHE-CONTROL: max-age=1800\r\n");
                     sb.append("LOCATION: ").append(descUrl()).append("\r\n");
                     sb.append("NT: ").append(nt).append("\r\n");
                     sb.append("NTS: ssdp:alive\r\n");
-                    sb.append("SERVER: Android/ht-server UPnP/1.0 DMR/1.0\r\n");
-                    sb.append("USN: ").append(nt.equals("upnp:rootdevice")
-                            ? (uuid + "::upnp:rootdevice") : nt).append("\r\n");
+                    sb.append("SERVER: Android/9.1 UPnP/1.0 ht-server/1.0\r\n");
+                    sb.append("USN: ").append(usn).append("\r\n");
                     sb.append("BOOTID.UPNP.ORG: 1\r\n");
+                    sb.append("CONFIGID.UPNP.ORG: 1\r\n");
                 }
                 sb.append("\r\n");
                 byte[] b = sb.toString().getBytes("UTF-8");
@@ -357,6 +364,18 @@ public final class DmServer {
         String ip = localIp;
         if (ip == null) ip = findLocalIp();
         return "http://" + ip + ":" + port + "/description.xml";
+    }
+
+    /** SSDP/HTTP 用的 RFC 1123 日期；部分控制端（如 Windows WMP）缺 DATE 头会判为无效响应。 */
+    private static String httpDate() {
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(
+                    "EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
+            return f.format(new java.util.Date());
+        } catch (Throwable t) {
+            return "Thu, 01 Jan 1970 00:00:00 GMT";
+        }
     }
 
     /* =================================================================
@@ -914,12 +933,19 @@ public final class DmServer {
         return sb.toString();
     }
 
-    private static String serviceEntry(String type, String id, String scpd, String control, String event) {
+    private String serviceEntry(String type, String id, String scpd, String control, String event) {
         return "<service><serviceType>" + type + "</serviceType>"
                 + "<serviceId>" + id + "</serviceId>"
-                + "<SCPDURL>" + scpd + "</SCPDURL>"
-                + "<controlURL>" + control + "</controlURL>"
-                + "<eventSubURL>" + event + "</eventSubURL></service>";
+                + "<SCPDURL>" + abs(scpd) + "</SCPDURL>"
+                + "<controlURL>" + abs(control) + "</controlURL>"
+                + "<eventSubURL>" + abs(event) + "</eventSubURL></service>";
+    }
+
+    /** 统一把路径改成绝对 URL：部分控制端只接受绝对地址，相对路径直接判无效。 */
+    private String abs(String path) {
+        String ip = localIp;
+        if (ip == null) ip = "127.0.0.1";
+        return "http://" + ip + ":" + port + path;
     }
 
     private String scpd(String type, String actions) {
