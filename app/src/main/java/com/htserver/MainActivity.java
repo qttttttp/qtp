@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private Button captureBtn;
     private Button imeBtn;
     private Button channelBtn;
+    private Button dlnaBtn;
     private final Handler handler = new Handler();
 
     /** 本次进程是否已经自动弹过截屏授权框：避免每次回到界面都弹一次骚扰。 */
@@ -188,6 +189,49 @@ public class MainActivity extends Activity {
         imeRow.addView(channelBtn, cell());
         imeRow.addView(extImeBtn, cell());
         root.addView(imeRow, rowFull());
+        // 2.1) 投屏（DLNA 接收）：开关 / 地址
+        LinearLayout dlnaRow = row();
+        dlnaBtn = mkBtn();
+        dlnaBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean nv = !Prefs.dlnaEnabled(MainActivity.this);
+                Prefs.setDlnaEnabled(MainActivity.this, nv);
+                HtService svc = HtService.get();
+                if (svc != null) svc.restartDlna();
+                refresh();
+                toast(nv ? "投屏接收已开启" : "投屏接收已关闭");
+            }
+        });
+        Button dlnaAddrBtn = mkBtn();
+        dlnaAddrBtn.setText("投屏地址");
+        dlnaAddrBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                HtService svc = HtService.get();
+                DmServer dm = svc == null ? null : svc.dlna();
+                String txt;
+                if (dm == null || !dm.isAlive()) {
+                    txt = "投屏未运行（先点左边开启）";
+                } else {
+                    txt = "http://" + dm.ip() + ":" + dm.port() + "/description.xml";
+                    try {
+                        android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                getSystemService(CLIPBOARD_SERVICE);
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("dlna", txt));
+                    } catch (Throwable ignored) {}
+                }
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("DLNA 投屏接收")
+                        .setMessage(txt + "\n\n在手机/电脑的「投屏 / 播放到」列表里选「"
+                                + Prefs.dlnaName(MainActivity.this)
+                                + "」，收到的网络地址会直接交给已配置的播放器打开。")
+                        .setPositiveButton("知道了", null)
+                        .show();
+            }
+        });
+        dlnaRow.addView(dlnaBtn, cell());
+        dlnaRow.addView(dlnaAddrBtn, cell());
+        dlnaRow.addView(new TextView(this), cell());
+        root.addView(dlnaRow, rowFull());
 
         // 3) 端口：命令 / 图片 / 保存（三等分）
         //    两个端口填相同数字 = 单端口模式（命令与图片共用一条连接、一个监听端口），
@@ -529,6 +573,11 @@ public class MainActivity extends Activity {
         else captureBtn.setText("截屏 ✗点授权");
 
         imeBtn.setText("输入法 " + (HtIme.isCurrent(this) ? "✓当前" : "点设置"));
+        // 投屏（DLNA）：显示开关与运行状态
+        boolean dlnaOn = Prefs.dlnaEnabled(this);
+        DmServer dm = s != null ? s.dlna() : null;
+        boolean dmAlive = dm != null && dm.isAlive();
+        dlnaBtn.setText("投屏 " + (dlnaOn ? (dmAlive ? "✓接收中" : "·等待") : "✗已关"));
 
         channelBtn.setText("通道 " + channelShort(Prefs.inputChannel(this)));
 

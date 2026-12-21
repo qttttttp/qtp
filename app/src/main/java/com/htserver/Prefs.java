@@ -24,6 +24,11 @@ public final class Prefs {
     private static final String PROJECTION_MODE = "projection_mode"; // 0=会话保活(稳) 1=截完即停(通知闪)
     // 文件上传仓库：上传 apk 后是否立即自动安装（默认开）
     private static final String FILE_AUTO_INSTALL = "file_auto_install";
+    // DLNA/UPnP 投屏接收（DMR）：开关、SSDP 监听端口。
+    private static final String DLNA_ENABLE = "dlna_enable";
+    private static final String DLNA_PORT = "dlna_port";
+    private static final String DLNA_UUID = "dlna_uuid";
+    private static final String DLNA_NAME = "dlna_name";
 
     private Prefs() {}
 
@@ -96,6 +101,20 @@ public final class Prefs {
     /** 上传 apk 后是否自动安装（默认开）。 */
     public static boolean fileAutoInstall(Context c) { return p(c).getBoolean(FILE_AUTO_INSTALL, true); }
     public static void setFileAutoInstall(Context c, boolean v) { p(c).edit().putBoolean(FILE_AUTO_INSTALL, v).commit(); }
+
+    /** DLNA 投屏接收是否启用（默认开）。 */
+    public static boolean dlnaEnabled(Context c) { return p(c).getBoolean(DLNA_ENABLE, true); }
+    public static void setDlnaEnabled(Context c, boolean v) { p(c).edit().putBoolean(DLNA_ENABLE, v).commit(); }
+    /** DLNA 描述/控制端口，默认 8766；SSDP 固定用组播 239.255.255.250:1900。 */
+    public static int dlnaPort(Context c) { return p(c).getInt(DLNA_PORT, 8766); }
+    public static void setDlnaPort(Context c, int v) { p(c).edit().putInt(DLNA_PORT, v).commit(); }
+
+    /** DLNA 设备 UDN（首次运行生成并固定，重装才变）。 */
+    public static String dlnaUuid(Context c) { return p(c).getString(DLNA_UUID, ""); }
+    public static void setDlnaUuid(Context c, String v) { p(c).edit().putString(DLNA_UUID, v == null ? "" : v).commit(); }
+    /** DLNA 在投屏列表里显示的名字。 */
+    public static String dlnaName(Context c) { return p(c).getString(DLNA_NAME, ""); }
+    public static void setDlnaName(Context c, String v) { p(c).edit().putString(DLNA_NAME, v == null ? "" : v).commit(); }
 
     //------------------------------------------------------------------
     // 已废弃：MediaProjection 令牌持久化

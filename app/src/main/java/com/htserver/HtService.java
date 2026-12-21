@@ -27,12 +27,16 @@ import java.util.Locale;
  */
 public class HtService extends Service {
     public static HtService instance;
+    /** 供其他组件安全取当前服务实例（未启动时返回 null）。 */
+    public static HtService get() { return instance; }
     /** 供 ApkProvider（content Uri）访问文件仓库；由 initAll 赋值。 */
     public static volatile FileManager sFileManager;
     public volatile RootEnv env;
     public volatile CommandDispatcher dispatcher;
 
     private CmdServer cmdServer;
+    /** DLNA/UPnP 投屏接收端（DMR），收到地址后转交播放器。 */
+    private volatile DmServer dmServer;
     private ImageServer imgServer;
     private volatile boolean inited = false;
 
@@ -101,6 +105,8 @@ public class HtService extends Service {
                     ? new ImageServer(imgPort, d.shotDir(), d) : null;
             cmdServer = new CmdServer(cmdPort, d, router);
             cmdServer.start();
+            // 命令端口起来后再起 DLNA，避免端口冲突时整块启动失败
+            startDlna();
             if (singlePort) L.i("单端口模式：命令与图片共用 :" + cmdPort);
         } catch (Exception e) {
             L.e("命令端口 " + cmdPort + " 启动失败: " + e);
@@ -197,7 +203,40 @@ public class HtService extends Service {
         t.start();
     }
 
+    /** 启动 DLNA 投屏接收；端口/开关每次按当前配置取。 */
+    private void startDlna() {
+        if (!Prefs.dlnaEnabled(this)) {
+            L.i("DLNA 投屏接收：已关闭（App 内可开启）");
+            return;
+        }
+        try {
+            if (dmServer != null && dmServer.isAlive()) return;
+            dmServer = new DmServer(this);
+            dmServer.start();
+        } catch (Throwable t) {
+            L.e("DLNA 启动失败: " + t);
+            dmServer = null;
+        }
+    }
+
+    /** 供界面查询 DLNA 状态与地址。 */
+    public DmServer dlna() { return dmServer; }
+
+    /** 供界面切换开关后立即生效。 */
+    public void restartDlna() {
+        stopDlna();
+        startDlna();
+    }
+
+    private void stopDlna() {
+        try {
+            if (dmServer != null) dmServer.stop();
+        } catch (Throwable ignored) {}
+        dmServer = null;
+    }
+
     private synchronized void stopServers() {
+        stopDlna();
         if (cmdServer != null) {
             cmdServer.stop();
             cmdServer = null;

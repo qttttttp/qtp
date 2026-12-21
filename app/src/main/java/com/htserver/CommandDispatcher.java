@@ -113,6 +113,8 @@ public final class CommandDispatcher {
             if ("收剪贴".equals(name)) return doGetClip();
             if ("亮屏".equals(name)) return noRoot.wakeScreen();
             if ("媒体".equals(name)) return MediaControl.command(ctx, arg);
+            if ("DLNA状态".equals(name)) return dlnaStatus();
+            if ("DLNA投屏".equals(name)) return dlnaPlay(arg);
             if ("亮度".equals(name)) return doBrightness(arg);
             // 文件仓库：路径用 arg 传入（相对路径），上传走 HTTP /f/upload 二进制通道
             if ("文件列表".equals(name)) return fileManager.listJson();
@@ -175,6 +177,26 @@ public final class CommandDispatcher {
     //------------------------------------------------------------------
     // 按键
     //------------------------------------------------------------------
+    /** ~DLNA状态~ 返回投屏接收端状态与地址（供遥控端界面显示）。 */
+    private String dlnaStatus() {
+        HtService svc = HtService.get();
+        DmServer dm = svc == null ? null : svc.dlna();
+        if (dm == null || !dm.isAlive()) {
+            return Prefs.dlnaEnabled(ctx) ? "DLNA 未运行" : "DLNA 已关闭";
+        }
+        return "DLNA 运行中 http://" + dm.ip() + ":" + dm.port()
+                + "/description.xml 设备名=" + Prefs.dlnaName(ctx);
+    }
+
+    /** ~DLNA投屏~url 手工把一条网络地址直接交给播放器（等价于收到一次投屏）。 */
+    private String dlnaPlay(String arg) {
+        String url = arg == null ? "" : arg.trim();
+        if (url.length() == 0) return "ERR: 需给出网络地址";
+        boolean ok = ExternalIme.play(ctx, url);
+        L.i("DLNA 手工投屏: " + url + " → " + (ok ? "已转交播放器" : "失败"));
+        return ok ? "OK(已转交播放器)" : "ERR: 播放器 Intent 未发出";
+    }
+
     private String doKey(String arg) {
         int kc = KeyMap.resolve(arg);
         if (kc == KeyMap.SHUTDOWN) {
