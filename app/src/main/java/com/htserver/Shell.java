@@ -79,10 +79,10 @@ public final class Shell {
 
     /** 原样执行一段 sh 命令（不使用 su），返回 stdout+stderr，超时返回 null。 */
     private static String runSh(String cmd, long timeoutMs, Process[] holder) {
-        String full = "/system/bin/sh -c " + shQuote(cmd + " 2>&1");
+        String full = cmd + " 2>&1";
         Process p = null;
         try {
-            p = Runtime.getRuntime().exec(full);
+            p = Runtime.getRuntime().exec(new String[]{"/system/bin/sh", "-c", full});
             byte[] out = pump(p, timeoutMs);
             if (out == null) return null;
             return new String(out, "UTF-8");
@@ -104,10 +104,10 @@ public final class Shell {
         boolean su = useRoot && hasRoot();
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         // 合并 stderr 到 stdout，方便把权限错误显示到界面
-        String full = "/system/bin/sh -c " + shQuote(inner + " 2>&1");
+        String full = inner + " 2>&1";
         Process p = null;
         try {
-            p = Runtime.getRuntime().exec(full);
+            p = Runtime.getRuntime().exec(new String[]{"/system/bin/sh", "-c", full});
             byte[] out = pump(p, timeoutMs);
             if (out == null) return "[超时]";
             return new String(out, "UTF-8");
@@ -196,10 +196,10 @@ public final class Shell {
         synchronized (CAPTURE_LOCK) {
         boolean su = hasRoot();
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
-        String full = "/system/bin/sh -c " + shQuote(inner);
+        String full = inner;
         Process p = null;
         try {
-            p = Runtime.getRuntime().exec(full);
+            p = Runtime.getRuntime().exec(new String[]{"/system/bin/sh", "-c", full});
             byte[] raw = pump(p, timeoutMs);
             if (raw == null || raw.length < 8) return null;
             // PNG 签名: 89 50 4E 47 0D 0A 1A 0A
