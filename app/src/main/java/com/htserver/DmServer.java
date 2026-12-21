@@ -723,7 +723,9 @@ public final class DmServer {
         StringBuilder sb = new StringBuilder(SOAP_HEAD);
         sb.append('<').append(in).append(':').append(action).append("Response ")
                 .append("xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">");
-        if ("GetTransportInfo".equals(action)) {
+        if ("SetAVTransportURI".equals(action) || "SetNextAVTransportURI".equals(action)) {
+            sb.append("<Result>").append(esc(v)).append("</Result>");
+        } else if ("GetTransportInfo".equals(action)) {
             sb.append("<CurrentTransportState>").append(v).append("</CurrentTransportState>")
                     .append("<CurrentTransportStatus>OK</CurrentTransportStatus>")
                     .append("<CurrentSpeed>1</CurrentSpeed>");
@@ -815,7 +817,8 @@ public final class DmServer {
                 + "<errorCode>" + code + "</errorCode>"
                 + "<errorDescription>" + desc + "</errorDescription>"
                 + "</UPnPError></detail></s:Fault></s:Body></s:Envelope>";
-        return "HTTP/1.1 500 Internal Server Error\r\n"
+        String reason = code == 401 ? "Unauthorized" : (code == 404 ? "Not Found" : "Internal Server Error");
+        return "HTTP/1.1 " + code + " " + reason + "\r\n"
                 + "Content-Type: text/xml; charset=\"utf-8\"\r\n"
                 + "Content-Length: " + xml.getBytes().length + "\r\n"
                 + "Connection: close\r\n\r\n" + xml;
