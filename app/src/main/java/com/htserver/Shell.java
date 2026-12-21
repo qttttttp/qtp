@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class Shell {
     private static volatile Boolean rootCache = null;
+    /** 探测到的 su 绝对路径（Magisk 常只在 /sbin/su，/system/bin/su 不存在）。 */
+    private static volatile String suPath = null;
     /**
      * 普通命令锁（按键/点击/文本等，短命令）：与截图锁分开。
      * 旧版所有 exec 都用 static synchronized（Shell.class 单锁），而 root 截图 screencap
@@ -29,16 +31,65 @@ public final class Shell {
         rootCache = null;
     }
 
-    /** 检测 root：执行 id，输出含 uid=0 即认为有 root。缓存命中直接返回，不争锁。 */
+    /**
+     * 检测 root：必须通过 su 执行 id，输出含 uid=0 才认定有 root。
+     * 旧实现调用 execRaw("id", 3000, false)，useRoot=false 时会剥掉 su，
+     * 等于以应用自身 UID 执行 id，输出永远是 uid=10xxx，因此永远判定「无 root」；
+     * 而 execRaw/execBytes 又要 hasRoot() 为真才敢拼 su -c —— 死循环，root 形同不存在。
+     * 现改为：定位 su（/sbin/su、/system/bin/su 等绝对路径 + which su）→ 用该路径执行 su -c id。
+     */
     public static boolean hasRoot() {
         Boolean c = rootCache;                 // volatile 读，命中即返回，避免每条命令都同步
         if (c != null) return c;
         synchronized (CMD_LOCK) {
             if (rootCache != null) return rootCache;
-            String out = execRaw("id", 3000, false);
+            String out = probeRoot();
             rootCache = out.contains("uid=0");
-            L.i("root 检测: " + (rootCache ? "有 root (" + out.trim() + ")" : "无 root"));
+            if (rootCache) L.i("root 检测: 有 root (" + out.trim() + ")"); else L.i("root 检测: 无 root (" + out.trim() + ")");
             return rootCache;
+        }
+    }
+
+    /** 探测 su 可用性：只用绝对路径/which 定位 su，绝不回调 hasRoot()，避免递归。 */
+    private static String probeRoot() {
+        String p = suPath;
+        if (p == null) {
+            String[] cand = {"/sbin/su", "/system/bin/su", "/system/xbin/su",
+                             "/su/bin/su", "/magisk/.core/bin/su", "/debug_ramdisk/su",
+                             "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su"};
+            for (String s0 : cand) {
+                String r = runSh("if [ -x " + s0 + " ]; then echo " + s0 + "; fi", 2000, null);
+                if (r != null && r.trim().length() > 0) { p = r.trim().split("\\s+")[0]; break; }
+            }
+            if (p == null) {
+                String w = runSh("which su 2>/dev/null", 2000, null);
+                if (w != null && w.trim().length() > 0) p = w.trim().split("\\s+")[0];
+            }
+            // Magisk 的 su 实际入口常见于 PATH 之外，最后兜底直接用裸 su（依赖 PATH）
+            if (p == null) p = "su";
+            suPath = p;
+        }
+        String out = runSh(shQuote(p) + " -c " + shQuote("id"), 4000, null);
+        if (out == null || out.indexOf("uid=0") < 0) {
+            // 该路径不通，清掉缓存下次重新找，同时把原始输出返回给日志
+            suPath = null;
+        }
+        return out == null ? "[su 不可用]" : out;
+    }
+
+    /** 原样执行一段 sh 命令（不使用 su），返回 stdout+stderr，超时返回 null。 */
+    private static String runSh(String cmd, long timeoutMs, Process[] holder) {
+        String full = "/system/bin/sh -c " + shQuote(cmd + " 2>&1");
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(full);
+            byte[] out = pump(p, timeoutMs);
+            if (out == null) return null;
+            return new String(out, "UTF-8");
+        } catch (Throwable t) {
+            if (p != null) killProcessTree(p);
+            L.e("runSh 失败: " + t);
+            return null;
         }
     }
 
@@ -51,7 +102,7 @@ public final class Shell {
 
     private static String execRaw(String cmd, long timeoutMs, boolean useRoot) {
         boolean su = useRoot && hasRoot();
-        String inner = su ? ("su -c " + shQuote(cmd)) : cmd;
+        String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         // 合并 stderr 到 stdout，方便把权限错误显示到界面
         String full = "/system/bin/sh -c " + shQuote(inner + " 2>&1");
         Process p = null;
@@ -144,7 +195,7 @@ public final class Shell {
         // 否则图片端口截图期间命令端口的音量/按键全部饿死。
         synchronized (CAPTURE_LOCK) {
         boolean su = hasRoot();
-        String inner = su ? ("su -c " + shQuote(cmd)) : cmd;
+        String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         String full = "/system/bin/sh -c " + shQuote(inner);
         Process p = null;
         try {
