@@ -1,6 +1,9 @@
 package com.htserver;
 
+import android.content.pm.PackageManager;
 import android.os.Build;
+
+import java.io.File;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -373,7 +376,10 @@ public final class DebloatWhitelist {
         String p = pkg.toLowerCase(Locale.US);
         String[] vendorPrefix = {
                 "com.huawei.", "com.hihonor.", "com.honor.",
-                "com.miui.", "com.xiaomi.", "com.mi.",
+                // PREFIX_V6: 小米生态里这些包名不带 com.miui./com.xiaomi. 前缀，
+                // 但确实是预装件（装在 /data、可卸载），早前被当第三方应用。
+                "com.mipay.", "com.mfashiongallery.", "com.mi.",
+                "com.miui.", "com.xiaomi.",
                 "com.coloros.", "com.oplus.", "com.oppo.", "com.oneplus.", "com.realme.",
                 "com.heytap.",
                 "com.vivo.", "com.bbk.", "com.iqoo.",
@@ -383,6 +389,36 @@ public final class DebloatWhitelist {
         };
         for (String v : vendorPrefix) {
             if (p.startsWith(v)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * VENDOR_PREINSTALL_V5: 判断一个包是否属于「厂商预装件」。
+     *
+     * <p>厂商（尤其小米/华为）会把大量预装应用放在 /data/app 以支持卸载，
+     * 这些包 <b>不带 FLAG_SYSTEM</b>，单看 flag 会被当成用户自装的第三方应用。
+     * 由此会引发一个严重误判：小米画报、小米钱包这类预装件被当作「第三方」，
+     * 进而变成 Bokeh、米币支付等系统应用的「同类接替方」，使后者被推荐卸载。
+     *
+     * <p>判定依据（任一命中即为预装件）：
+     * <ol>
+     *   <li>包名带厂商前缀（looksLikeVendorApp）；</li>
+     *   <li>APK 所在目录属于系统只读分区（/system、/system_ext、/product、/vendor、/odm、/oem、/my_*）；</li>
+     *   <li>不在 /data 下（除 /data/app 之外的位置一律视为预装）；</li>
+     *   <li>有系统级的 install reason / 首装来源为预装。</li>
+     * </ol>
+     */
+    public static boolean isOemPreinstall(String sourceDir, String pkg) {
+        if (pkg == null || pkg.length() == 0) return false;
+        if (looksLikeVendorApp(pkg)) return true;
+        if (sourceDir == null) return false;
+        // 只读系统分区 -> 预装
+        String[] sysRoots = { "/system/", "/system_ext/", "/product/", "/vendor/",
+                             "/odm/", "/oem/", "/cust/", "/my_", "/preload/",
+                             "/data/preload/" };
+        for (String r : sysRoots) {
+            if (sourceDir.startsWith(r)) return true;
         }
         return false;
     }

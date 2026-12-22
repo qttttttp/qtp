@@ -111,6 +111,26 @@ public final class Debloater {
      * <p>顺序有讲究：越具体的类放越前（音乐播放器优先于泛词"player"），避免被泛词吃掉。
      */
     /* READER_FIX_V2: video 去掉 hwireader、update 补 hwouc、input 收窄、reader 补 hwireader */
+    /* RULES_V4: 非功能类黑名单——这些属于诊断/日志/异常分析/反馈工具，
+     * 不能当作「某功能的第三方接替」。例如 com.miui.thirdappassistant
+     * 包名含 assistant 曾被误判成「语音助手」，导致系统语音助手被推荐卸载。 */
+    private static final String[] NOT_A_FEATURE = {
+            "thirdappassistant", "thirdpartyassistant", "thirdapp", "bugreport",
+            "feedback", "crashreport", "crashmonitor", "logkit", "logtool",
+            "logcollect", "diagnostic", "analytics", "perftool", "tracing",
+    };
+
+    /** 是否为诊断/日志类工具（不构成功能接替）。 */
+    static boolean isNotAFeature(String pkg, String label) {
+        String p = pkg == null ? "" : pkg.toLowerCase(Locale.US);
+        String l = label == null ? "" : label.toLowerCase(Locale.US);
+        for (String w : NOT_A_FEATURE) {
+            if (p.contains(w)) return true;
+        }
+        if (l.contains("异常分析") || l.contains("诊断") || l.contains("日志")) return true;
+        return false;
+    }
+
     private static final String[][] CATEGORY_RULES = {
             { "music",    "music,音乐,ting,radio.fm,fmradio,media.audio" },
             { "video",    "video,视频,hwvplayer,hwvideo,media.video,movie,film,tv.player" },
@@ -127,7 +147,7 @@ public final class Debloater {
             { "input",    "inputmethod,输入法,keyboard,hwime,ime.hw,ime.so,ime.mi,ime.vivo,ime.oppo,ime.samsung" },
             { "store",    "appstore,market,应用市场,appcenter" },
             { "themes",   "theme,主题,wallpaper,壁纸" },
-            { "assist",   "assistant,助手,vassistant,语音助手,ai.assist" },
+            { "assist",   "personalassistant,voiceassist,vassistant,语音助手,ai.assist,smartassistant" },
             { "backup",   "backup,备份,restore,sync" },
             { "update",   "update,升级,ota,upgrade,hwouc" },
             { "health",   "health,健康,运动,step,fitness" },
@@ -141,6 +161,8 @@ public final class Debloater {
 
     /** 取某个包所属的功能分类键；无法归类返回空串。 */
     static String categoryOf(String pkg, String label) {
+        // RULES_V4: 诊断/日志类不算任何功能类
+        if (isNotAFeature(pkg, label)) return "";
         String p = pkg == null ? "" : pkg.toLowerCase(Locale.US);
         String l = label == null ? "" : label.toLowerCase(Locale.US);
         for (String[] rule : CATEGORY_RULES) {
@@ -235,19 +257,22 @@ public final class Debloater {
 
         // 无法判断分类
         if (cat.length() == 0) {
-            if (target.system) {
+            if (target.system || target.preinstalled) {
                 return new Decision(false, "无法判断用途，系统应用保守不选", "未归类");
             }
             return new Decision(true, "无法判断用途，第三方可清理", "未归类");
         }
 
         // 系统应用：找第三方同类接替
-        if (target.system) {
+        if (target.system || target.preinstalled) {
             String peer = null;
             for (PkgInfo p : all) {
-                if (p.system) continue;
+                // VENDOR_PREINSTALL_V5: 预装件（含 /data 可卸载预装）不算第三方接替方
+                if (p.system || p.preinstalled) continue;
                 if (!p.enabled) continue;
                 if (p.pkg.equalsIgnoreCase(target.pkg)) continue;
+                // RULES_V4: 诊断/日志类不能当接替方
+                if (isNotAFeature(p.pkg, p.label)) continue;
                 if (!cat.equals(categoryOf(p.pkg, p.label))) continue;
                 peer = (p.label == null || p.label.length() == 0) ? p.pkg : p.label;
                 break;
@@ -266,6 +291,10 @@ public final class Debloater {
         String pkg;
         String label;
         boolean system;
+        /** VENDOR_PREINSTALL_V5: 是否厂商预装件（含装在 /data 的可卸载预装）。
+         *  小米/华为等把部分预装放在 /data，不带 FLAG_SYSTEM，会被误判成「第三方」，
+         *  导致这些预装反而变成其它系统应用的「接替方」。 */
+        boolean preinstalled;
         boolean enabled;
         long size;
 
@@ -316,6 +345,13 @@ public final class Debloater {
             boolean sys = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
                     || (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
             p.system = sys;
+            // VENDOR_PREINSTALL_V5: 装在 /data 的厂商预装（可卸载预装）也算预装件。
+            // 例：小米画报 com.mfashiongallery.emag、钱包 com.mipay.wallet 都不带 FLAG_SYSTEM，
+            // 只靠 flag 判定会把它们当第三方，从而错误地充当其它系统应用的「接替方」。
+            // PREINSTALL_V7: 直接传 sourceDir，不用反射
+            p.preinstalled = sys
+                    || DebloatWhitelist.looksLikeVendorApp(pi.packageName)
+                    || DebloatWhitelist.isOemPreinstall(ai.sourceDir, pi.packageName);
             p.enabled = ai.enabled;
             String apk = ai.sourceDir;
             if (apk != null) {
@@ -389,16 +425,23 @@ public final class Debloater {
                 keep.add(p.line(true));
                 continue;
             }
+            // CAND_V6: 候选只收「预装件」——系统件或厂商预装件（含装在 /data 的可卸预装）。
+            // 用户自装的 App（Magisk/Tasker/三方播放器等）不进这个列表，
+            // 否则会被「无法判断用途，第三方可清理」规则误推荐卸载。
+            boolean preinstallLike = p.system || p.preinstalled;
+            if (!preinstallLike && !all) {
+                continue;   // 非预装件默认不进候选；all=1 才放开到全部已安装包
+            }
             if (p.system && !all && !DebloatWhitelist.looksLikeVendorApp(p.pkg)) {
-                continue;   // 系统应用默认只看厂商前缀，all=1 放开到所有系统件
+                continue;   // 系统件里只看厂商定制件（AOSP 原生件默认不动）
             }
             Decision d = decide(p, allPkgs);
             decMap.put(p, d);
             if (d.check) {
-                if (p.system) readySys.add(p); else ready3rd.add(p);
+                if (p.system || p.preinstalled) readySys.add(p); else ready3rd.add(p);
                 readyBytes += p.size;
             } else {
-                if (p.system) holdSys.add(p); else hold3rd.add(p);
+                if (p.system || p.preinstalled) holdSys.add(p); else hold3rd.add(p);
                 holdBytes += p.size;
             }
         }
