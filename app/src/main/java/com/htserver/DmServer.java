@@ -719,7 +719,7 @@ public final class DmServer {
     private static final String SOAP_TAIL = "</s:Body></s:Envelope>";
 
     private String avtResponse(String action, String v) {
-        String in = "u:AVTransport";
+        String in = "u";
         StringBuilder sb = new StringBuilder(SOAP_HEAD);
         sb.append('<').append(in).append(':').append(action).append("Response ")
                 .append("xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">");
@@ -761,7 +761,7 @@ public final class DmServer {
     }
 
     private String rcsResponse(String action, String v) {
-        String in = "u:RenderingControl";
+        String in = "u";
         StringBuilder sb = new StringBuilder(SOAP_HEAD);
         sb.append('<').append(in).append(':').append(action).append("Response ")
                 .append("xmlns:u=\"urn:schemas-upnp-org:service:RenderingControl:1\">");
@@ -782,7 +782,7 @@ public final class DmServer {
     }
 
     private String cmsResponse(String action, String v) {
-        String in = "u:ConnectionManager";
+        String in = "u";
         StringBuilder sb = new StringBuilder(SOAP_HEAD);
         sb.append('<').append(in).append(':').append(action).append("Response ")
                 .append("xmlns:u=\"urn:schemas-upnp-org:service:ConnectionManager:1\">");
