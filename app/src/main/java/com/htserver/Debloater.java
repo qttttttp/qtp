@@ -101,6 +101,167 @@ public final class Debloater {
     /* ============================ 包信息 ============================ */
 
     /** 已安装包的元信息（用于候选与展示）。 */
+    /**
+     * 功能分类关键词表：按「一类功能」归组，用来判断卸载风险。
+     *
+     * <p>判定思路：预装应用要「卸载无任何影响」，前提是本机还有别的应用能承担同样职责。
+     * 用包名/显示名的关键词粗分功能类，命中同一类的互为「同类」；
+     * 某类在本机只剩 1 个已启用项时，该项判为【独立】。
+     *
+     * <p>顺序有讲究：越具体的类放越前（音乐播放器优先于泛词"player"），避免被泛词吃掉。
+     */
+    /* READER_FIX_V2: video 去掉 hwireader、update 补 hwouc、input 收窄、reader 补 hwireader */
+    private static final String[][] CATEGORY_RULES = {
+            { "music",    "music,音乐,ting,radio.fm,fmradio,media.audio" },
+            { "video",    "video,视频,hwvplayer,hwvideo,media.video,movie,film,tv.player" },
+            { "gallery",  "gallery,photo,相册,图库,picture,album,photos" },
+            { "camera",   "camera,相机" },
+            { "browser",  "browser,浏览器,chrome,webview,ucmobile" },
+            { "mail",     "mail,邮箱,email,exchange" },
+            { "calendar", "calendar,日历,schedule,todo" },
+            { "weather",  "weather,天气,forecast" },
+            { "note",     "note,notes,记事,便签,memo,notepad" },
+            { "calc",     "calculator,calc,计算器" },
+            { "clock",    "clock,时钟,alarm,deskclock,timer" },
+            { "filemgr",  "filemanager,文件管理,fileexplorer,xplore" },
+            { "input",    "inputmethod,输入法,keyboard,hwime,ime.hw,ime.so,ime.mi,ime.vivo,ime.oppo,ime.samsung" },
+            { "store",    "appstore,market,应用市场,appcenter" },
+            { "themes",   "theme,主题,wallpaper,壁纸" },
+            { "assist",   "assistant,助手,vassistant,语音助手,ai.assist" },
+            { "backup",   "backup,备份,restore,sync" },
+            { "update",   "update,升级,ota,upgrade,hwouc" },
+            { "health",   "health,健康,运动,step,fitness" },
+            { "payment",  "wallet,钱包,pay" },
+            { "game",     "game,游戏,gamecenter,hwgames" },
+            { "reader",   "reader,阅读,books,ebook,hwireader" },
+            { "news",     "news,新闻,资讯,headlines" },
+            { "map",      "map,地图,navigation,导航,amap" },
+            { "shopping", "shop,购物,商城,mall" },
+    };
+
+    /** 取某个包所属的功能分类键；无法归类返回空串。 */
+    static String categoryOf(String pkg, String label) {
+        String p = pkg == null ? "" : pkg.toLowerCase(Locale.US);
+        String l = label == null ? "" : label.toLowerCase(Locale.US);
+        for (String[] rule : CATEGORY_RULES) {
+            String key = rule[0];
+            String[] words = rule[1].split(",");
+            for (String w : words) {
+                if (w.length() == 0) continue;
+                if (p.contains(w) || l.contains(w)) return key;
+            }
+        }
+        return "";
+    }
+
+    /** 功能分类的中文名（给客户端友好显示）。 */
+    static String categoryLabel(String key) {
+        if (key == null || key.length() == 0) return "未归类";
+        if ("music".equals(key)) return "音乐播放";
+        if ("video".equals(key)) return "视频播放";
+        if ("gallery".equals(key)) return "相册图库";
+        if ("camera".equals(key)) return "相机";
+        if ("browser".equals(key)) return "浏览器";
+        if ("mail".equals(key)) return "邮件";
+        if ("calendar".equals(key)) return "日历";
+        if ("weather".equals(key)) return "天气";
+        if ("note".equals(key)) return "记事";
+        if ("calc".equals(key)) return "计算器";
+        if ("clock".equals(key)) return "时钟闹钟";
+        if ("filemgr".equals(key)) return "文件管理";
+        if ("input".equals(key)) return "输入法";
+        if ("store".equals(key)) return "应用市场";
+        if ("themes".equals(key)) return "主题壁纸";
+        if ("assist".equals(key)) return "语音助手";
+        if ("backup".equals(key)) return "备份同步";
+        if ("update".equals(key)) return "系统更新";
+        if ("health".equals(key)) return "健康运动";
+        if ("payment".equals(key)) return "钱包支付";
+        if ("game".equals(key)) return "游戏中心";
+        if ("reader".equals(key)) return "阅读";
+        if ("news".equals(key)) return "新闻资讯";
+        if ("map".equals(key)) return "地图导航";
+        if ("shopping".equals(key)) return "购物商城";
+        return key;
+    }
+
+    /**
+     * 判定某个候选包是否「卸载无影响」（本机同类唯一）。
+     *
+     * <p>规则：
+     * <ol>
+     *   <li>无法归类的包 → 视为独立。这类多是厂商杂项工具/服务壳，彼此不构成功能替代；</li>
+     *   <li>可归类的包 → 统计本机该类「仍启用」的同类应用数（含白名单保留的）；
+     *       只有 1 个（就是它自己）→ 独立；≥2 个 → 共存。</li>
+     * </ol>
+     *
+     * <p>统计口径是「全机已安装且启用」，不是「候选列表内」——
+     * 因为白名单里的同类应用不参与卸载，但能提供功能兜底。
+     */
+    /* DECIDE_V3: 按「有第三方接替才卸」的口径重写（旧版方向相反，已废弃） */
+
+    /** 判定结果：默认是否勾选 + 原因 + 功能类名。 */
+    static final class Decision {
+        boolean check;
+        String tag;
+        String reason;
+        String catLabel;
+
+        Decision(boolean check, String reason, String catLabel) {
+            this.check = check;
+            this.tag = check ? "选" : "不选";
+            this.reason = reason;
+            this.catLabel = catLabel;
+        }
+    }
+
+    /**
+     * 决定某个候选应用「默认是否勾选卸载」。
+     *
+     * <p>口径：
+     * <ul>
+     *   <li><b>系统应用</b>：只有本机装有<b>第三方同类应用</b>接替时才推荐卸载；
+     *       无第三方同类 -> 不选；无法判断功能分类 -> 不选（保守）。</li>
+     *   <li><b>第三方应用</b>：能归入已知功能类 -> 不选（可能是用户常用主力）；
+     *       无法判断分类 -> 选（多半是残留/无关组件，可清理）。</li>
+     * </ul>
+     *
+     * <p>「同类」只数<b>已启用的第三方应用</b>，不把系统同类算进来——
+     * 删掉系统 A 换系统 B 并不减少厂商预装，用户要的是「有第三方能顶上」。
+     */
+    private Decision decide(PkgInfo target, List<PkgInfo> all) {
+        String cat = categoryOf(target.pkg, target.label);
+        String catLabel = categoryLabel(cat);
+
+        // 无法判断分类
+        if (cat.length() == 0) {
+            if (target.system) {
+                return new Decision(false, "无法判断用途，系统应用保守不选", "未归类");
+            }
+            return new Decision(true, "无法判断用途，第三方可清理", "未归类");
+        }
+
+        // 系统应用：找第三方同类接替
+        if (target.system) {
+            String peer = null;
+            for (PkgInfo p : all) {
+                if (p.system) continue;
+                if (!p.enabled) continue;
+                if (p.pkg.equalsIgnoreCase(target.pkg)) continue;
+                if (!cat.equals(categoryOf(p.pkg, p.label))) continue;
+                peer = (p.label == null || p.label.length() == 0) ? p.pkg : p.label;
+                break;
+            }
+            if (peer != null) {
+                return new Decision(true, "有第三方同类接替（" + peer + "）", catLabel);
+            }
+            return new Decision(false, "无第三方同类接替", catLabel);
+        }
+
+        // 第三方应用：能归类的保留
+        return new Decision(false, "第三方应用，保留", catLabel);
+    }
+
     static final class PkgInfo {
         String pkg;
         String label;
@@ -109,8 +270,20 @@ public final class Debloater {
         long size;
 
         String line(boolean whitelisted) {
+            return lineMarked(whitelisted, null);
+        }
+
+        /**
+         * 带安全标记的输出行。
+         *
+         * <p>格式固定：<code>[可卸] 标记 label  空格空格  pkg  [(已禁用)] [  size]</code>
+         * 「label 与 pkg 之间是两个空格」是客户端 parseCand 的解析契约；
+         * 标记必须紧贴 label 前面、中间不留双空格，否则客户端会把标记当成包名。
+         */
+        String lineMarked(boolean whitelisted, String mark) {
             StringBuilder sb = new StringBuilder();
             sb.append(whitelisted ? "[保留] " : "[可卸] ");
+            if (mark != null && mark.length() > 0) sb.append(mark);
             sb.append(label == null || label.length() == 0 ? pkg : label);
             sb.append("  ").append(pkg);
             if (!enabled) sb.append("  (已禁用)");
@@ -190,10 +363,18 @@ public final class Debloater {
 
         List<PkgInfo> allPkgs = installed();
         List<String> keep = new ArrayList<String>();
-        List<String> drop = new ArrayList<String>();
-        long dropBytes = 0;
+        // ★ DECIDE_V3_LOOP：系统应用与第三方应用都列出来，按 decide() 结果分组
+        //   readySys = 系统·有第三方接替（选）
+        //   ready3rd = 第三方·未归类（选）
+        //   holdSys  = 系统·无接替（不选）
+        //   hold3rd  = 第三方·已归类（不选）
+        List<PkgInfo> readySys = new ArrayList<PkgInfo>();
+        List<PkgInfo> ready3rd = new ArrayList<PkgInfo>();
+        List<PkgInfo> holdSys = new ArrayList<PkgInfo>();
+        List<PkgInfo> hold3rd = new ArrayList<PkgInfo>();
+        Map<PkgInfo, Decision> decMap = new LinkedHashMap<PkgInfo, Decision>();
+        long readyBytes = 0, holdBytes = 0;
         for (PkgInfo p : allPkgs) {
-            if (!p.system) continue;                       // 只看预装/系统
             if (kw.length() > 0
                     && !p.pkg.toLowerCase(Locale.US).contains(kw)
                     && !(p.label != null && p.label.toLowerCase(Locale.US).contains(kw))) continue;
@@ -204,25 +385,78 @@ public final class Debloater {
                     break;
                 }
             }
-            if (!white && !all && !DebloatWhitelist.looksLikeVendorApp(p.pkg)) {
-                continue;
-            }
             if (white) {
                 keep.add(p.line(true));
+                continue;
+            }
+            if (p.system && !all && !DebloatWhitelist.looksLikeVendorApp(p.pkg)) {
+                continue;   // 系统应用默认只看厂商前缀，all=1 放开到所有系统件
+            }
+            Decision d = decide(p, allPkgs);
+            decMap.put(p, d);
+            if (d.check) {
+                if (p.system) readySys.add(p); else ready3rd.add(p);
+                readyBytes += p.size;
             } else {
-                drop.add(p.line(false));
-                dropBytes += p.size;
+                if (p.system) holdSys.add(p); else hold3rd.add(p);
+                holdBytes += p.size;
             }
         }
+        Comparator<PkgInfo> bySize = new Comparator<PkgInfo>() {
+            @Override public int compare(PkgInfo a, PkgInfo b) {
+                return Long.compare(b.size, a.size);
+            }
+        };
+        Collections.sort(readySys, bySize);
+        Collections.sort(ready3rd, bySize);
+        Collections.sort(holdSys, bySize);
+        Collections.sort(hold3rd, bySize);
+
         StringBuilder sb = new StringBuilder();
         sb.append("== 预装卸载候选  机型族=")
                 .append(DebloatWhitelist.familyLabel(sel))
                 .append("  白名单=").append(wl.size()).append(" 项 ==\n");
         sb.append("设备: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append("  API ").append(Build.VERSION.SDK_INT).append('\n');
-        sb.append("-- 可卸 ").append(drop.size()).append(" 项，共 ")
-                .append(human(dropBytes)).append(" --\n");
-        for (String s : drop) sb.append(s).append('\n');
+        sb.append("-- 候选 ").append(readySys.size() + ready3rd.size()
+                + holdSys.size() + hold3rd.size())
+                .append(" 项 · 推荐卸载 ").append(readySys.size() + ready3rd.size())
+                .append(" 项共 ").append(human(readyBytes))
+                .append(" · 默认保留 ").append(holdSys.size() + hold3rd.size())
+                .append(" 项共 ").append(human(holdBytes)).append(" --\n");
+
+        // DECIDE_V3_OUT —— 组1：系统应用 · 有第三方同类接替 → 选
+        sb.append("-- [选] 系统·有第三方接替 ").append(readySys.size()).append(" 项 --\n");
+        for (PkgInfo p : readySys) {
+            sb.append(p.lineMarked(false, "【选】"))
+              .append("  ").append(decMap.get(p).catLabel)
+              .append(" | ").append(decMap.get(p).reason)
+              .append('\n');
+        }
+        // 组2：第三方 · 未归类 → 选
+        sb.append("-- [选] 第三方·未归类 ").append(ready3rd.size()).append(" 项 --\n");
+        for (PkgInfo p : ready3rd) {
+            sb.append(p.lineMarked(false, "【选】"))
+              .append("  ").append(decMap.get(p).catLabel)
+              .append(" | ").append(decMap.get(p).reason)
+              .append('\n');
+        }
+        // 组3：系统应用 · 无第三方接替 → 不选
+        sb.append("-- [不选] 系统·无第三方接替 ").append(holdSys.size()).append(" 项 --\n");
+        for (PkgInfo p : holdSys) {
+            sb.append(p.lineMarked(false, "【不选】"))
+              .append("  ").append(decMap.get(p).catLabel)
+              .append(" | ").append(decMap.get(p).reason)
+              .append('\n');
+        }
+        // 组4：第三方 · 已归类 → 不选
+        sb.append("-- [不选] 第三方·已归类 ").append(hold3rd.size()).append(" 项 --\n");
+        for (PkgInfo p : hold3rd) {
+            sb.append(p.lineMarked(false, "【不选】"))
+              .append("  ").append(decMap.get(p).catLabel)
+              .append(" | ").append(decMap.get(p).reason)
+              .append('\n');
+        }
         if (!only) {
             sb.append("-- 白名单保留 ").append(keep.size()).append(" 项 --\n");
             for (String s : keep) sb.append(s).append('\n');
