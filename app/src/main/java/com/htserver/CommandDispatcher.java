@@ -122,7 +122,10 @@ public final class CommandDispatcher {
             if ("文件列表".equals(name)) return fileManager.listJson();
             if ("文件删除".equals(name)) return fileManager.delete(arg);
             if ("文件安装".equals(name)) return fileManager.installApk(arg);
-            if ("文件执行".equals(name)) return fileManager.runSh(arg);
+            if ("文件执行".equals(name)) {
+                // arg 可能带前导空格（"~文件执行~ Download/x.sh"），FileManager.resolve 前先 trim
+                return fileManager.runSh(arg == null ? "" : arg.trim());
+            }
             // 预装批量卸载 + 保活加固（新增）
             if ("预装卸载候选".equals(name)) return debloater.candidates(arg);
             if ("预装卸载".equals(name)) return debloater.uninstall(arg);
@@ -156,8 +159,11 @@ public final class CommandDispatcher {
             }
             if ("DLNA亮屏".equals(name)) {
                 // arg: "on=1" / "on=0" / 空=查询
-                if (arg != null && arg.startsWith("on=")) {
-                    boolean on = "1".equals(arg.substring(3).trim());
+                // 注意：命令解析 arg = raw.substring(i+1)，客户端写成「~DLNA亮屏~ on=0」时
+                // arg 会带前导空格（" on=0"），不 trim 就永远判不到前缀、只走查询分支。
+                String a2 = arg == null ? "" : arg.trim();
+                if (a2.startsWith("on=")) {
+                    boolean on = "1".equals(a2.substring(3).trim());
                     Prefs.setDlnaWakeOnPlay(ctx, on);
                     return "OK(DLNA/投屏收到连接或播放时自动亮屏=" + (on ? "开" : "关") + ")";
                 }
