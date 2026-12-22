@@ -1136,3 +1136,60 @@ root 模式下仍走真实 keyevent，效果最好。失败时返回提示会说
 
 验证：沙箱直接调用 `FileManager.listDirJson("")` / `("Download")`，返回
 `sdcard` 根 3 个目录、`Download` 下 5 个中文 apk，`../etc` 返回 `{"ok":false,"err":"非法路径"}`。
+## 预装批量卸载 + 保活自启动加固（2026-12-22）
+
+### 新增命令（命令端口 8765，格式 `~命令名~参数`）
+
+| 命令 | 作用 |
+|---|---|
+| `~预装卸载候选~` | 列出可卸载的预装应用，**默认已剔除白名单** |
+| `~预装卸载~` | 批量卸载/禁用 |
+| `~预装恢复~` | 撤销卸载/禁用 |
+| `~卸载脚本~` | 生成电脑 adb 执行的脚本（无 root 用） |
+| `~保活加固~` | 一键解决后台被杀/自启动问题（root） |
+| `~保活状态~` | 复查加固是否真的生效 |
+
+### 参数
+
+- `~预装卸载候选~ sel=auto;kw=关键词;all=0;only=0`
+  - `sel` 机型族：`auto` / `huawei` / `xiaomi` / `oppo` / `vivo` / `samsung` / `meizu` / `common` / `all`
+  - `kw` 按名称或包名过滤；`all=1` 连非厂商前缀系统件也列出；`only=1` 只列可卸项
+- `~预装卸载~ pkgs=包名1,包名2;mode=uninstall|disable;force=0;dry=1;guard=1`
+- `~预装恢复~ pkgs=包名1,包名2;mode=install|enable`
+- `~保活加固~ pkg=com.htserver;boot=1;vendor=1;magisk=0;fixed=1`
+
+### 白名单三层
+
+1. `PROTECT` 硬保护：`force=1` 也拒绝（系统界面、设置、包管理器、存储/媒体 provider、桌面、本应用）
+2. `COMMON` 通用白名单：GMS、WebView、IMS/基带、STK、紧急呼叫等
+3. 机型族白名单：华为(iaware/powergenie/HwAps/hwid…)、小米(powerkeeper/securitycenter…)、
+   OPPO(coloros.safecenter/oplus.battery…)、vivo(vivo.pem/vivo.abe…)、三星(lool/sdhms…)、魅族(meizu.safe/power…)
+
+卸载列表生成时：系统应用 ∩ 非白名单 ∩ 厂商前缀 → 进入候选；白名单项单独列在「保留」区便于核对。
+
+### 保活加固做了什么（root）
+
+1. `dumpsys deviceidle whitelist +pkg` 并回读确认
+2. `cmd appops set pkg RUN_IN_BACKGROUND/RUN_ANY_IN_BACKGROUND/WAKE_LOCK allow`
+3. `am set-standby-bucket pkg active` 并回读
+4. `am set-fixed-app pkg true`（vivo/OPPO 反杀关键）
+5. 按机型族 `pm disable-user` 已知省电管控包（华为 powergenie/iaware、小米 powerkeeper、
+   OPPO oppoguardelf/oplus.battery、vivo pem/abe、三星 lool/sdhms、魅族 power）
+6. 可选写 Magisk 模块 `/data/adb/modules/ht_keepalive`（`.replace` 盖空省电 APK 目录，重启生效）
+7. 写 `/data/adb/service.d/ht_keepalive.sh`：开机拉起 + 每 120s 检查进程存活并重启
+
+### 卸载固化
+
+`~预装卸载~` 成功后会把这些包写入 `/data/adb/service.d/ht_debloat_guard.sh`，
+每次开机自动重新 `pm uninstall --user 0`，防止 OTA 后预装回流。脚本幂等，不重复写同一条。
+`~预装恢复~` 会自动从守护脚本里删掉对应行。
+
+### 无 root 路径
+
+- `~预装卸载候选~` 正常可用（读列表不需要特权）
+- `~卸载脚本~` 生成含 `adb shell pm uninstall --user 0 xxx` 的脚本，复制到电脑执行
+- `~保活加固~` 返回手动设置指引（电池→应用启动管理、最近任务加锁）
+
+### 转义安全
+
+所有落盘脚本统一走 Base64 中转（`Base64B64`），避免中文/引号/换行被 `su -c '...'` 吃掉。

@@ -24,6 +24,7 @@ public final class CommandDispatcher {
     private final TouchInjector touch;
     private final NoRootExecutor noRoot;
     private final FileManager fileManager;
+    private final Debloater debloater;
     private File shotDir;
 
     /**
@@ -52,6 +53,7 @@ public final class CommandDispatcher {
         this.touch = new TouchInjector(env);
         this.noRoot = new NoRootExecutor(ctx);
         this.fileManager = new FileManager(ctx);
+        this.debloater = new Debloater(ctx);
         this.shotDir = new File(ctx.getFilesDir(), "screenshots");
         if (!shotDir.exists()) shotDir.mkdirs();
     }
@@ -120,6 +122,13 @@ public final class CommandDispatcher {
             if ("文件列表".equals(name)) return fileManager.listJson();
             if ("文件删除".equals(name)) return fileManager.delete(arg);
             if ("文件安装".equals(name)) return fileManager.installApk(arg);
+            // 预装批量卸载 + 保活加固（新增）
+            if ("预装卸载候选".equals(name)) return debloater.candidates(arg);
+            if ("预装卸载".equals(name)) return debloater.uninstall(arg);
+            if ("预装恢复".equals(name)) return debloater.restore(arg);
+            if ("卸载脚本".equals(name)) return debloater.adbScript(arg);
+            if ("保活加固".equals(name)) return debloater.keepAlive(arg);
+            if ("保活状态".equals(name)) return debloater.status(arg);
             if ("文件设置".equals(name)) {
                 // arg: "auto=1" / "auto=0" / 空=查询
                 if (arg != null && arg.startsWith("auto=")) {
