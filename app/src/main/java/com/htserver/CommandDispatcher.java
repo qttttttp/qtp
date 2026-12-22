@@ -122,6 +122,7 @@ public final class CommandDispatcher {
             if ("文件列表".equals(name)) return fileManager.listJson();
             if ("文件删除".equals(name)) return fileManager.delete(arg);
             if ("文件安装".equals(name)) return fileManager.installApk(arg);
+            if ("文件执行".equals(name)) return fileManager.runSh(arg);
             // 预装批量卸载 + 保活加固（新增）
             if ("预装卸载候选".equals(name)) return debloater.candidates(arg);
             if ("预装卸载".equals(name)) return debloater.uninstall(arg);
@@ -130,13 +131,38 @@ public final class CommandDispatcher {
             if ("保活加固".equals(name)) return debloater.keepAlive(arg);
             if ("保活状态".equals(name)) return debloater.status(arg);
             if ("文件设置".equals(name)) {
-                // arg: "auto=1" / "auto=0" / 空=查询
-                if (arg != null && arg.startsWith("auto=")) {
-                    boolean on = "1".equals(arg.substring(5).trim());
-                    Prefs.setFileAutoInstall(ctx, on);
-                    return "OK(上传后自动安装 apk=" + (on ? "开" : "关") + ")";
+                // arg: "auto=1" / "auto=0" / "sh=1" / "sh=0" / 空=查询（可两个键一起，用逗号或空格分隔）
+                StringBuilder sb = new StringBuilder();
+                if (arg != null && arg.length() > 0) {
+                    String[] parts = arg.split("[,;\\s]+");
+                    for (String part : parts) {
+                        String kv = part.trim();
+                        if (kv.length() == 0) continue;
+                        if (kv.startsWith("auto=")) {
+                            boolean on = "1".equals(kv.substring(5).trim());
+                            Prefs.setFileAutoInstall(ctx, on);
+                            sb.append("上传后自动安装 apk=").append(on ? "开" : "关").append("  ");
+                        } else if (kv.startsWith("sh=")) {
+                            boolean on = "1".equals(kv.substring(3).trim());
+                            Prefs.setFileAutoRunSh(ctx, on);
+                            sb.append("上传后自动执行 sh=").append(on ? "开" : "关").append("  ");
+                        }
+                    }
                 }
-                return "OK(上传后自动安装 apk=" + (Prefs.fileAutoInstall(ctx) ? "开" : "关") + ")";
+                return "OK(" + sb.toString().trim()
+                        + (sb.length() > 0 ? " · " : "")
+                        + "当前: 上传后自动安装 apk=" + (Prefs.fileAutoInstall(ctx) ? "开" : "关")
+                        + " / 上传后自动执行 sh=" + (Prefs.fileAutoRunSh(ctx) ? "开" : "关") + ")";
+            }
+            if ("DLNA亮屏".equals(name)) {
+                // arg: "on=1" / "on=0" / 空=查询
+                if (arg != null && arg.startsWith("on=")) {
+                    boolean on = "1".equals(arg.substring(3).trim());
+                    Prefs.setDlnaWakeOnPlay(ctx, on);
+                    return "OK(DLNA/投屏收到连接或播放时自动亮屏=" + (on ? "开" : "关") + ")";
+                }
+                return "OK(DLNA/投屏收到连接或播放时自动亮屏="
+                        + (Prefs.dlnaWakeOnPlay(ctx) ? "开" : "关") + ")";
             }
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {

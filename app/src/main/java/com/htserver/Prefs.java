@@ -29,6 +29,10 @@ public final class Prefs {
     private static final String DLNA_PORT = "dlna_port";
     private static final String DLNA_UUID = "dlna_uuid";
     private static final String DLNA_NAME = "dlna_name";
+    // DLNA/投屏收到连接或播放时，若屏幕是黑的就自动点亮（默认开）
+    private static final String DLNA_WAKE_ON_PLAY = "dlna_wake_on_play";
+    // 上传 .sh 脚本后是否由服务端执行（默认关，上传时可用 run=1 单次强制执行）
+    private static final String FILE_AUTO_RUN_SH = "file_auto_run_sh";
 
     private Prefs() {}
 
@@ -115,6 +119,12 @@ public final class Prefs {
     /** DLNA 在投屏列表里显示的名字。 */
     public static String dlnaName(Context c) { return p(c).getString(DLNA_NAME, ""); }
     public static void setDlnaName(Context c, String v) { p(c).edit().putString(DLNA_NAME, v == null ? "" : v).commit(); }
+    /** DLNA 收到投屏/播放时自动亮屏（默认开）。 */
+    public static boolean dlnaWakeOnPlay(Context c) { return p(c).getBoolean(DLNA_WAKE_ON_PLAY, true); }
+    public static void setDlnaWakeOnPlay(Context c, boolean v) { p(c).edit().putBoolean(DLNA_WAKE_ON_PLAY, v).commit(); }
+    /** 上传 .sh 后是否由服务端自动执行（默认关）。 */
+    public static boolean fileAutoRunSh(Context c) { return p(c).getBoolean(FILE_AUTO_RUN_SH, false); }
+    public static void setFileAutoRunSh(Context c, boolean v) { p(c).edit().putBoolean(FILE_AUTO_RUN_SH, v).commit(); }
 
     //------------------------------------------------------------------
     // 已废弃：MediaProjection 令牌持久化

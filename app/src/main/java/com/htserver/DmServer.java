@@ -572,6 +572,8 @@ public final class DmServer {
                 r = "ERR " + t;
             }
             L.i("DLNA " + action + " → MediaSession: " + r);
+            // 播放动作也点亮屏幕（部分控制端先 SetAVTransportURI 再 Play，也有直接 Play 的）
+            if ("Play".equals(action)) wakeScreenIfOff("播放");
             return avtResponse(action, "OK");
         }
         if ("Seek".equals(action)) {
@@ -608,8 +610,42 @@ public final class DmServer {
         return base;
     }
 
+    /**
+     * 屏幕灭时点亮：DLNA 收到推流（SetAVTransportURI）或播放（Play）时调用。
+     *
+     * <p>异步执行，不阻塞 SOAP 响应：亮屏内部走 root keyevent(≤3s) + 全屏通知兜底，
+     * 同步跑会把控制端的 HTTP 请求拖到数秒。
+     * 开关由 {@link Prefs#dlnaWakeOnPlay(Context)} 控制，默认开。
+     */
+    private void wakeScreenIfOff(final String why) {
+        try {
+            if (!Prefs.dlnaWakeOnPlay(ctx)) return;
+        } catch (Throwable ignored) { return; }
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    android.os.PowerManager pm = (android.os.PowerManager)
+                            ctx.getSystemService(Context.POWER_SERVICE);
+                    boolean interactive = false;
+                    try { if (pm != null) interactive = pm.isInteractive(); } catch (Throwable ignored) {}
+                    if (interactive) {
+                        L.i("DLNA " + why + " 亮屏：屏幕已亮，无需唤醒");
+                        return;
+                    }
+                    String r = new NoRootExecutor(ctx).wakeScreen();
+                    L.i("DLNA " + why + " 亮屏结果: " + r);
+                } catch (Throwable e) {
+                    L.w("DLNA " + why + " 亮屏失败: " + e);
+                }
+            }
+        }, "dlna-wake");
+        t.setDaemon(true);
+        t.start();
+    }
+
     /** 核心：把收到的网络地址交给外部播放器（复用「播放器广播」Intent 配置）。 */
     private String pushToPlayer(String uri, String meta) {
+        wakeScreenIfOff("投屏推流");
         curUri = uri;
         curMeta = meta == null ? "" : meta;
         transport = "TRANSITIONING";

@@ -10,9 +10,10 @@ import java.util.Map;
  * 整机只监听一个 TCP 端口，路由器/防火墙只放行一个端口也能用。
  *
  * 文件仓库路由（与 ht遥控「文件」模块配套，路径映射见 FileManager）：
- *   POST /f/upload?p=<相对路径>  body=原始字节  → 保存文件（apk 保存后按配置安装）
+ *   POST /f/upload?p=<相对路径>  body=原始字节  → 保存文件（apk 保存后按配置安装；
+ *                                              .sh/.bash 保存后按 run= 参数或全局开关决定是否执行）
  *   GET  /f/list?p=<相对路径>    → 该目录直接子项 JSON（懒加载，点目录才请求）
- *   其余文件命令仍走通用 k= 通道：~文件列表~ / ~文件删除~ / ~文件安装~
+ *   其余文件命令仍走通用 k= 通道：~文件列表~ / ~文件删除~ / ~文件安装~ / ~文件执行~
  *   GET  /f/download?p=<相对路径> → 原始字节（二进制，供客户端下载）
  */
 public final class CmdServer extends TinyHttpServer {
@@ -89,6 +90,26 @@ public final class CmdServer extends TinyHttpServer {
             // apk 立即安装（保留上传结果 + 安装结果）
             if (FileManager.isApk(p) && Prefs.fileAutoInstall(dispatcher.ctx())) {
                 saved = saved + " | " + files.installApk(p);
+            }
+            // sh 脚本：按开关或单次参数决定是否立刻由服务端执行
+            //   run=1 → 本次强制执行（不管全局开关）
+            //   run=0 → 本次强制不执行
+            //   不带 run → 看全局开关 file_auto_run_sh（默认关）
+            if (FileManager.isSh(p)) {
+                String run = params.get("run");
+                boolean want;
+                if (run != null && run.trim().length() > 0) {
+                    String rv = run.trim().toLowerCase(java.util.Locale.US);
+                    want = "1".equals(rv) || "true".equals(rv) || "yes".equals(rv) || "on".equals(rv);
+                } else {
+                    want = Prefs.fileAutoRunSh(dispatcher.ctx());
+                }
+                if (want) {
+                    L.i("上传脚本并按请求执行 p=" + p);
+                    saved = saved + " | " + files.runSh(p);
+                } else {
+                    saved = saved + " | 脚本已保存（未执行，run=1 可立即执行）";
+                }
             }
             return Response.text(200, saved);
         }

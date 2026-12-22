@@ -316,6 +316,54 @@ public final class FileManager {
         String s = rel.trim().toLowerCase(java.util.Locale.US);
         return s.endsWith(".apk");
     }
+    /** 判断是否为 shell 脚本（.sh / .bash，忽略大小写）。 */
+    public static boolean isSh(String rel) {
+        if (rel == null) return false;
+        String s = rel.trim().toLowerCase(java.util.Locale.US);
+        return s.endsWith(".sh") || s.endsWith(".bash");
+    }
+    /**
+     * 执行刚上传的 shell 脚本。
+     *
+     * <p>为什么要先搬到 /data/local/tmp 再跑：
+     * <ul>
+     *   <li>/sdcard 是 fuse 挂载，默认 <b>noexec</b>，直接 {@code sh /sdcard/x.sh} 虽可读，
+     *       但脚本内若再调用同目录的可执行文件会 Permission denied；</li>
+     *   <li>su 域下部分机型对 fuse 路径有额外 SELinux 限制，解释器偶发读不到；</li>
+     *   <li>搬到 /data/local/tmp（shell 域可读可执行）能同时兼容有无 root 两种情况。</li>
+     * </ul>
+     * 用 {@code sh <路径>} 显式指定解释器，不依赖脚本的 +x 位（上传的文件通常没有执行位）。
+     *
+     * <p>超时 180 秒，与 apk 安装同量级；输出 stdout+stderr 合并，尾部截断防止回执过大。
+     */
+    public String runSh(String rel) {
+        File f = resolve(rel);
+        if (f == null || !f.isFile()) return "ERR: 脚本文件不存在 " + rel;
+        String path = f.getAbsolutePath();
+        String tmp = "/data/local/tmp/htrun_" + System.currentTimeMillis() + ".sh";
+        // 先 chmod 兜底（有 root 时切换属主也能跑），再 sh 执行；脚本内允许自行调用 su
+        String cmd = "cp " + shQuote(path) + " " + shQuote(tmp) + " 2>&1"
+                + " && chmod 0755 " + shQuote(tmp) + " 2>&1"
+                + " && cd " + shQuote("/data/local/tmp") + " 2>&1"
+                + " && sh " + shQuote(tmp) + " 2>&1"
+                + "; rm -f " + shQuote(tmp);
+        L.i("执行上传脚本 " + rel + " -> " + tmp);
+        String out = Shell.exec(cmd, 180000);
+        if (out == null) out = "";
+        String trimmed = out.trim();
+        L.i("脚本执行完成 " + rel + " 输出 " + trimmed.length() + "B");
+        // 回执截断：只保留末尾 3000 字符，避免把整段日志塞回 HTTP 响应
+        String body = trimmed;
+        if (body.length() > 3000) {
+            body = "...(省略前 " + (body.length() - 3000) + " 字符)\n"
+                    + body.substring(body.length() - 3000);
+        }
+        boolean hasRoot = Shell.hasRoot();
+        return "OK(已执行脚本 " + rel + " · root=" + (hasRoot ? "有" : "无") + ")\n"
+                + "---- 输出开始 ----\n"
+                + (body.length() == 0 ? "(无输出)" : body)
+                + "\n---- 输出结束 ----";
+    }
 
     /**
      * 安装 apk：有 root 用 pm install -r（静默）；否则用 FileProvider content Uri 弹系统安装界面。
