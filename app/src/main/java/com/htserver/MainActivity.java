@@ -355,10 +355,21 @@ public class MainActivity extends Activity {
         log = new TextView(this);
         log.setTextSize(11);
         log.setTextIsSelectable(true);
+        // 光灵不必被焦点选中（否则方向键会被它抢走）
+        log.setFocusable(false);
+        log.setFocusableInTouchMode(false);
         logSv = new ScrollView(this);
         logSv.addView(log, new ScrollView.LayoutParams(-1, -2));
         root.addView(logSv, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        // 进入界面后让方向键立即可用：退出触摸模式，并把焦点放到第一个按钮上
+        // （否则按方向键无任何响应）。
+        root.setFocusableInTouchMode(true);
+        // 焦点放到第一个按钮（放在 root/布局上方向键可能不响应）
+        try {
+            if (modeBtn != null) modeBtn.requestFocus();
+            else root.requestFocus();
+        } catch (Throwable ignored) {}
         // 保持屏幕常亮：日志里出现过「front app goes to D screen off」后立刻被 hibernation
         // 判为不可见并 doze，导致端口被 close sockets。App 在前台期间不让屏幕熄灭，
         // 既避开这条链路，也方便用户在电视上盯日志。
@@ -366,6 +377,99 @@ public class MainActivity extends Activity {
         HtService.start(this);
         refresh();
         handler.postDelayed(tick, 1000);
+    }
+
+    /**
+     * 遥控器方向键在按钮间切焦点。
+     *
+     * <p>原因：手机处于触摸模式（touch mode）时，Android 不给 Button 焦点，
+     * 物理遥控器的上下左右/确认按下去全无响应。
+     * 这里不依赖系统的焦点查找，直接按按钮屏幕坐标找
+     * 指定方向最近的一个，确认键直接触发当前按钮的 click。
+     * 输入框（EditText）有焦点时不拦截，保留光标移动。
+     */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        int kc = e.getKeyCode();
+        boolean isDpad = kc == android.view.KeyEvent.KEYCODE_DPAD_UP
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                || kc == android.view.KeyEvent.KEYCODE_ENTER;
+        if (!isDpad) return super.dispatchKeyEvent(e);
+        if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            // 输入框有焦点时放行（否则方向键移不了文字光标）
+            View cf0 = getCurrentFocus();
+            if (cf0 instanceof EditText) return super.dispatchKeyEvent(e);
+            try {
+                if (moveFocusByKey(kc)) return true;
+            } catch (Throwable ignored) {}
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    /** 按几何方向找最近的按钮并移焦点；确认键=click。 */
+    private boolean moveFocusByKey(int kc) {
+        java.util.List<Button> vis = new java.util.ArrayList<Button>();
+        for (Button b : navBtns) {
+            if (b != null && b.getVisibility() == View.VISIBLE && b.getWidth() > 0
+                    && b.isShown()) vis.add(b);
+        }
+        if (vis.size() == 0) return false;
+        View cf = getCurrentFocus();
+        if (kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                || kc == android.view.KeyEvent.KEYCODE_ENTER) {
+            for (Button b : vis) {
+                if (b == cf) { b.performClick(); return true; }
+            }
+            vis.get(0).requestFocus();
+            return true;
+        }
+        // 当前按钮中心（无焦点时取第一个）
+        int left = -1, top = -1, right = -1, bottom = -1;
+        int wi = 0;
+        for (int i = 0; i < vis.size(); i++) {
+            if (vis.get(i) == cf) wi = i;
+        }
+        Button curBtn = vis.get(wi);
+        int cx = (curBtn.getLeft() + curBtn.getRight()) / 2;
+        int cy = (curBtn.getTop() + curBtn.getBottom()) / 2;
+        // 统一用屏幕坐标比较
+        int[] cl = new int[2]; curBtn.getLocationOnScreen(cl);
+        int ccx = cl[0] + curBtn.getWidth() / 2;
+        int ccy = cl[1] + curBtn.getHeight() / 2;
+        int best = -1;
+        double bestScore = Double.MAX_VALUE;
+        for (int i = 0; i < vis.size(); i++) {
+            if (i == wi) continue;
+            Button b = vis.get(i);
+            int[] l = new int[2]; b.getLocationOnScreen(l);
+            int bx = l[0] + b.getWidth() / 2;
+            int by = l[1] + b.getHeight() / 2;
+            int dx = bx - ccx, dy = by - ccy;
+            boolean ok = false;
+            double primary = 0, secondary = 0;
+            if (kc == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                ok = dx > 20 && Math.abs(dy) < Math.abs(dx) * 2;
+                primary = dx; secondary = Math.abs(dy);
+            } else if (kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
+                ok = dx < -20 && Math.abs(dy) < Math.abs(dx) * 2;
+                primary = -dx; secondary = Math.abs(dy);
+            } else if (kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                ok = dy > 15 && Math.abs(dx) < Math.abs(dy) * 3;
+                primary = dy; secondary = Math.abs(dx);
+            } else if (kc == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+                ok = dy < -15 && Math.abs(dx) < Math.abs(dy) * 3;
+                primary = -dy; secondary = Math.abs(dx);
+            }
+            if (!ok) continue;
+            double score = primary + secondary * 0.5;
+            if (score < bestScore) { bestScore = score; best = i; }
+        }
+        if (best < 0) return true; // 边界到了，吾不动焦点
+        vis.get(best).requestFocus();
+        return true;
     }
 
     @Override
@@ -552,6 +656,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 从其他界面返回时，系统可能已经重新进入触摸模式，再退一次以保证遥控器可用
+        try {
+            View f = getCurrentFocus();
+            if (f == null) {
+                View rootV = findViewById(android.R.id.content);
+                if (rootV != null) {
+                    rootV.setFocusableInTouchMode(true);
+                    rootV.requestFocus();
+                }
+            }
+        } catch (Throwable ignored) {}
         refresh();
         // 等界面可见、服务把能力检测跑完再决定是否自动申请截屏授权
         handler.removeCallbacks(autoAsk);
@@ -868,15 +983,23 @@ public class MainActivity extends Activity {
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
 
+    /** 所有按钮（按创建顺序），用于遥控器方向键在按钮间切焦点。 */
+    private final java.util.List<Button> navBtns = new java.util.ArrayList<Button>();
+
     private Button mkBtn() {
         Button b = new Button(this);
         b.setTextSize(12f);
+        // 电视/盒子上用物理遥控器方向键选控件：默认触摸模式下 Button
+        // 是不可获得焦点的，必须显式 setFocusableInTouchMode(true)。
+        b.setFocusable(true);
+        b.setFocusableInTouchMode(true);
         // 压缩上下留白：Button 默认 style 自带较大的 minHeight 与内边距，
         // 9 行按钮时日志区被挤到只剩几行，这里统一收窄。
         b.setMinimumHeight(dp(30));
         b.setMinHeight(dp(30));
         b.setMinimumWidth(0);
         b.setPadding(dp(2), 0, dp(2), 0);
+        navBtns.add(b);
         return b;
     }
 

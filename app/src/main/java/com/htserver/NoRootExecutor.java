@@ -297,10 +297,14 @@ public final class NoRootExecutor {
         b.setSmallIcon(icon)
          .setContentTitle("ht 亮屏")
          .setContentText("正在点亮屏幕")
-         .setCategory(Notification.CATEGORY_CALL)
          .setPriority(Notification.PRIORITY_MAX)
          .setOngoing(false)
          .setAutoCancel(true);
+        // setCategory 是 API 21+，API 19 直接调会抛 NoSuchMethodError（日志：
+        // 亮屏：全屏通知失败 java.lang.NoSuchMethodError: Notification$Builder.setCategory）。
+        if (Build.VERSION.SDK_INT >= 21) {
+            b.setCategory(Notification.CATEGORY_CALL);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 9) {
             b.setFullScreenIntent(pi, true);
         } else {

@@ -1361,3 +1361,41 @@ build.prop 加载，所以必须改 `/system/build.prop`（需 root）。
 - 改完文件后 `chmod 600` + `restorecon` 保住 `u:object_r:system_file:s0` 上下文与权限。
 - 界面每秒 refresh 一次，故状态用 `reloadAsync()` 后台线程读 + `cachedOn()` 缓存，
   绝不在主线程 exec（避免厂商 ROM 的 App Freeze 判定）。
+
+
+## 物理遥控器支持（方向键选按钮 / 确认键点击）
+
+**问题**：手机处于触摸模式（touch mode）时，Android 默认不给 `Button` 焦点，
+物理遥控器按方向键/确认键在主界面上毫无反应。
+
+**修复**（`MainActivity.java`）：
+
+1. `mkBtn()` 里 `setFocusable(true)` + `setFocusableInTouchMode(true)` —— 让按钮在触摸模式下也能获得焦点。
+2. `onCreate` 里 `root.setFocusableInTouchMode(true)` + 给 `modeBtn` 请求焦点，进入界面即有一个按钮被选中。
+3. `onResume` 里再检查一次（从别的界面返回时，系统可能又进入触摸模式）。
+4. `log` 文本视图 `setFocusable(false)`，不抢焦点。
+5. `dispatchKeyEvent` 自己处理方向键：按按钮屏幕坐标找「指定方向上最近的一个」
+   （上/下/左/右，权重 primary + 0.5*secondary），找到就 `requestFocus()`；
+   确认键（`DPAD_CENTER`/`ENTER`）直接 `performClick()` 当前焦点按钮；
+   到边界时返回 true 不动焦点。
+   输入框（`EditText`）有焦点时放行，保留光标移动。
+
+**效果**：电视/盒子上用物理遥控器：方向键在按钮间移动选区，确认键=点按钮，
+跟手机上用手指点一样。
+
+
+## Android 4.4（API 19）兼容修复
+
+真机日志（Android 4.4，api=19，无 root）暴露了 3 个「高版本 API 直接调」导致的崩溃：
+
+| 日志 | 根因 | 修复 |
+|---|---|---|
+| `NoSuchMethodError: java.lang.Process.waitFor`（runSh 全部失败） | `Process.waitFor(long,TimeUnit)` 是 **API 26+** | 新增 `waitForWithTimeout()`：API≥26 走原方法，低版本用 `exitValue()` + 30ms 轮询 + 超时判断 |
+| `NoSuchMethodError: Notification$Builder.setCategory`（亮屏全屏通知失败） | `setCategory()` 是 **API 21+** | `if (SDK_INT >= 21) b.setCategory(...)` |
+| `NoClassDefFoundError: android.media.session.MediaSessionManager`（媒体会话崩溃） | MediaSession 系列全是 **API 21+** | `MediaControl.find()` 开头 `if (SDK_INT < 21) return null` 并记日志 |
+| （顺带）`destroyForcibly()` 原本按 API 21 判 | 实际是 **API 26+** | 阈值从 21 改为 26 |
+
+另外这些报错在 API 19 无 root 时属**预期能力边界**（不是 bug）：
+- `~截屏~` → 「系统版本过低且无 root，无法截图」（MediaProjection 需 API 21+）
+- `~点击~` / `~按键~` → 无可用引擎（无障碍手势需 API 24+，API 19 只能靠 root）
+- `~应用开~` → 后台启动被系统拦截（需开「后台弹出界面」权限）

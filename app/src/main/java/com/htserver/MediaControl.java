@@ -48,6 +48,14 @@ public final class MediaControl {
 
     /** 找当前可控的播放器会话：优先 OK影视，其次任意有播放状态的会话。 */
     public static MediaController find(Context ctx) {
+        // MediaSessionManager 与相关类均为 API 21+。API 19（Android 4.4）上加载会抛
+        // NoClassDefFoundError（日志：媒体会话：获取失败 java.lang.NoClassDefFoundError:
+        // android.media.session.MediaSessionManager），这里直接短路。
+        if (android.os.Build.VERSION.SDK_INT < 21) {
+            L.w("媒体会话：系统版本过低（API " + android.os.Build.VERSION.SDK_INT
+                    + " < 21），不支持 MediaSession（需 Android 5.0+）");
+            return null;
+        }
         try {
             MediaSessionManager msm = (MediaSessionManager)
                     ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);

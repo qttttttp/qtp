@@ -157,7 +157,7 @@ public final class Shell {
 
         boolean ended;
         try {
-            ended = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            ended = waitForWithTimeout(p, timeoutMs);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             ended = false;
@@ -173,13 +173,39 @@ public final class Shell {
     }
 
     /**
+     * 带超时的 waitFor。
+     *
+     * <p>{@code Process.waitFor(long, TimeUnit)} 是 API 26+、{@code Process.destroyForcibly()}
+     * 也是 API 26+，而本工具需营业要支持 Android 4.4（API 19）。
+     * 在 API 19 上直接调会抛 {@code NoSuchMethodError} 导致所有 shell 命令都失败（房上日志：
+     * {@code runSh 失败: java.lang.NoSuchMethodError: java.lang.Process.waitFor}）。
+     * 这里用原生的 {@code exitValue()} + 短睡轮询做等价实现。
+     */
+    private static boolean waitForWithTimeout(Process p, long timeoutMs)
+            throws InterruptedException {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            return p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+        }
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (true) {
+            try {
+                p.exitValue();
+                return true;
+            } catch (IllegalThreadStateException notYet) {
+                if (System.currentTimeMillis() >= deadline) return false;
+                Thread.sleep(30);
+            }
+        }
+    }
+
+    /**
      * 强制结束进程树。Runtime.exec 的进程若有 su/sh 子进程，单 p.destroy() 常常杀不干净，
      * 残留进程会继续占着管道导致卡死。API 21+ 用 destroyForcibly，低版本回退 destroy。
      */
     private static void killProcessTree(Process p) {
         if (p == null) return;
         try { p.destroy(); } catch (Throwable ignored) {}
-        if (android.os.Build.VERSION.SDK_INT >= 21) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
             try { p.destroyForcibly(); } catch (Throwable ignored) {}
         }
     }
