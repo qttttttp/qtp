@@ -231,8 +231,37 @@ public class MainActivity extends Activity {
         });
         dlnaRow.addView(dlnaBtn, cell());
         dlnaRow.addView(dlnaAddrBtn, cell());
-        dlnaRow.addView(new TextView(this), cell());
-        root.addView(dlnaRow, rowFull());
+
+        // 插电自动开机：放在「投屏地址」右边。
+        // 按钮里不写「开/关」文字，只用 ✓/✗ 表示状态；「长按恢复」用小字写在按钮下方。
+        chargeBtn = mkBtn();
+        chargeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean on = ChargeBoot.isOn();
+                String r = ChargeBoot.set(!on);
+                refresh();
+                toast(r);
+            }
+        });
+        chargeBtn.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                String r = ChargeBoot.restore();
+                refresh();
+                toast(r);
+                return true;
+            }
+        });
+        LinearLayout chargeCell = new LinearLayout(this);
+        chargeCell.setOrientation(LinearLayout.VERTICAL);
+        chargeCell.addView(chargeBtn, new LinearLayout.LayoutParams(-1, dp(30)));
+        TextView chargeHint = new TextView(this);
+        chargeHint.setText("长按恢复");
+        chargeHint.setTextSize(8f);
+        chargeHint.setGravity(Gravity.CENTER);
+        chargeHint.setTextColor(0xFF8A8A8A);
+        chargeCell.addView(chargeHint, new LinearLayout.LayoutParams(-1, -2));
+        dlnaRow.addView(chargeCell, cell());
+        root.addView(dlnaRow, lp(-1, dp(46), 0, 0, 0, dp(4)));
 
         // 3) 端口：命令 / 图片 / 保存（三等分）
         //    两个端口填相同数字 = 单端口模式（命令与图片共用一条连接、一个监听端口），
@@ -327,30 +356,6 @@ public class MainActivity extends Activity {
         bottom.addView(copyLogBtn, cell());
         bottom.addView(clearLogBtn, cell());
         root.addView(bottom, rowFull());
-
-        // 5.1) 插电自动开机：点一下开/关，长按恢复原状
-        LinearLayout chargeRow = row();
-        chargeBtn = mkBtn();
-        chargeBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                boolean on = ChargeBoot.isOn();
-                String r = ChargeBoot.set(!on);
-                refresh();
-                toast(r);
-            }
-        });
-        chargeBtn.setOnLongClickListener(new View.OnLongClickListener() {
-            public boolean onLongClick(View v) {
-                String r = ChargeBoot.restore();
-                refresh();
-                toast(r);
-                return true;
-            }
-        });
-        chargeRow.addView(chargeBtn, cell());
-        chargeRow.addView(new TextView(this), cell());
-        chargeRow.addView(new TextView(this), cell());
-        root.addView(chargeRow, rowFull());
 
         // 6) 日志区（占满剩余高度）
         log = new TextView(this);
@@ -609,7 +614,7 @@ public class MainActivity extends Activity {
         // 插电自动开机（长按 = 恢复原状）
         if (chargeBtn != null) {
             ChargeBoot.reloadAsync();
-            chargeBtn.setText("插电开机 " + (ChargeBoot.cachedOn() ? "✓开" : "✗关") + "·长按恢复");
+            chargeBtn.setText("插电开机 " + (ChargeBoot.cachedOn() ? "✓" : "✗"));
         }
 
         // 只在内容变化时 setText：每秒全量重设 300 行会白耗主线程，也会把用户滚动位置顶回顶部
