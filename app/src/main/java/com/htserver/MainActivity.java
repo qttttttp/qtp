@@ -232,8 +232,9 @@ public class MainActivity extends Activity {
         dlnaRow.addView(dlnaBtn, cell());
         dlnaRow.addView(dlnaAddrBtn, cell());
 
-        // 插电自动开机：放在「投屏地址」右边。
-        // 按钮里不写「开/关」文字，只用 ✓/✗ 表示状态；「长按恢复」用小字写在按钮下方。
+        // 插电自动开机（开关）+ 恢复原状（独立按钮）
+        //  旧版把「长按恢复」做成按钮下发 8sp 小字，和同行其它按钮高度不齐；
+        //  改成两个等宽按钮，跟「投屏 / 投屏地址」一行四个、高度一致。
         chargeBtn = mkBtn();
         chargeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -243,25 +244,18 @@ public class MainActivity extends Activity {
                 toast(r);
             }
         });
-        chargeBtn.setOnLongClickListener(new View.OnLongClickListener() {
-            public boolean onLongClick(View v) {
+        Button chargeRestoreBtn = mkBtn();
+        chargeRestoreBtn.setText("恢复");
+        chargeRestoreBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
                 String r = ChargeBoot.restore();
                 refresh();
                 toast(r);
-                return true;
             }
         });
-        LinearLayout chargeCell = new LinearLayout(this);
-        chargeCell.setOrientation(LinearLayout.VERTICAL);
-        chargeCell.addView(chargeBtn, new LinearLayout.LayoutParams(-1, dp(30)));
-        TextView chargeHint = new TextView(this);
-        chargeHint.setText("长按恢复");
-        chargeHint.setTextSize(8f);
-        chargeHint.setGravity(Gravity.CENTER);
-        chargeHint.setTextColor(0xFF8A8A8A);
-        chargeCell.addView(chargeHint, new LinearLayout.LayoutParams(-1, -2));
-        dlnaRow.addView(chargeCell, cell());
-        root.addView(dlnaRow, lp(-1, dp(46), 0, 0, 0, dp(4)));
+        dlnaRow.addView(chargeBtn, cell());
+        dlnaRow.addView(chargeRestoreBtn, cell());
+        root.addView(dlnaRow, rowFull());
 
         // 3) 端口：命令 / 图片 / 保存（三等分）
         //    两个端口填相同数字 = 单端口模式（命令与图片共用一条连接、一个监听端口），
