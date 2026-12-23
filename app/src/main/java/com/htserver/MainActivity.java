@@ -628,6 +628,7 @@ public class MainActivity extends Activity {
     private void showPermMenu() {
         final String[] items = {
                 "所有文件访问（sdcard 仓库）" + (hasFullStorage() ? " ✓已开" : " ✗点开"),
+                "自启动管理（华为/荣耀专属页）",
                 "应用详情（自启动 / 后台弹窗 / 省电）",
                 "通知使用权（用会话控制 OK影视 播放）",
                 "无障碍设置",
@@ -638,9 +639,10 @@ public class MainActivity extends Activity {
                 .setItems(items, new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) {
                         if (which == 0) openAllFilesAccess();
-                        else if (which == 1) openAppDetails();
-                        else if (which == 2) openNotificationAccess();
-                        else if (which == 3) openAccessibility();
+                        else if (which == 1) openStartupManager();
+                        else if (which == 2) openAppDetails();
+                        else if (which == 3) openNotificationAccess();
+                        else if (which == 4) openAccessibility();
                         else openWriteSettings();
                     }
                 })
@@ -722,6 +724,61 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             toast("无法打开通知使用权设置：" + t);
         }
+    }
+
+    /**
+     * 「自启动管理」直达入口。
+     *
+     * <p>华为 / 荣耀 EMUI（以及 MagicUI / HarmonyOS）把「自启动」放在
+     * 设置→应用→应用管理→应用→启动管理，不在
+     * 应用详情里，普通的 ACTION_APPLICATION_DETAILS_SETTINGS 拿不到。
+     * 实测（BLA-AL00 / EMUI 9.1 → Android 9）该页面对应：
+     * <pre>
+     * com.huawei.systemmanager/.appcontrol.activity.StartupAppControlActivity
+     * 动作：huawei.intent.action.HSM_STARTUPAPP_MANAGER
+     * </pre>
+     * 它属于 com.huawei.systemmanager（非系统 Settings），所以必须先用类名直达，
+     * 失败再按动作、再按各匠商回退。
+     */
+    private void openStartupManager() {
+        java.util.List<Intent> candidates = new java.util.ArrayList<Intent>();
+        // 1) 华为 / 荣耀 EMUI / MagicUI / HarmonyOS：启动管理专用页
+        Intent a = new Intent();
+        a.setComponent(new android.content.ComponentName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"));
+        candidates.add(a);
+        // 2) 同一页面的动作入口（不同 EMUI 版本类名有差异）
+        candidates.add(new Intent("huawei.intent.action.HSM_STARTUPAPP_MANAGER"));
+        candidates.add(new Intent("huawei.intent.action.HSM_BOOTAPP_MANAGER"));
+        // 3) 小米 MIUI / HyperOS：自启动管理
+        candidates.add(new Intent().setComponent(new android.content.ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity")));
+        // 4) OPPO / realme ColorOS：自动启动管理
+        candidates.add(new Intent().setComponent(new android.content.ComponentName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity")));
+        // 5) vivo FuntouchOS / OriginOS：自动启动
+        candidates.add(new Intent().setComponent(new android.content.ComponentName(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")));
+        // 6) 通用兜底：应用详情页
+        Intent d = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        d.setData(Uri.parse("package:" + getPackageName()));
+        candidates.add(d);
+
+        for (Intent i : candidates) {
+            try {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                toast("在「启动管理」里找到「ht服务端」并开启：自动启动 + 关联启动 + 后台活动");
+                return;
+            } catch (Throwable t) {
+                // 该入口不存在，试下一个
+            }
+        }
+        toast("无法打开启动管理页，请手动进：设置→应用→应用管理→本应用→启动管理");
     }
 
     /**
