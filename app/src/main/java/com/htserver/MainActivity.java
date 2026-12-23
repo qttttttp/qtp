@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
     private Button imeBtn;
     private Button channelBtn;
     private Button dlnaBtn;
+    private Button chargeBtn;
     private final Handler handler = new Handler();
 
     /** 本次进程是否已经自动弹过截屏授权框：避免每次回到界面都弹一次骚扰。 */
@@ -326,6 +327,30 @@ public class MainActivity extends Activity {
         bottom.addView(copyLogBtn, cell());
         bottom.addView(clearLogBtn, cell());
         root.addView(bottom, rowFull());
+
+        // 5.1) 插电自动开机：点一下开/关，长按恢复原状
+        LinearLayout chargeRow = row();
+        chargeBtn = mkBtn();
+        chargeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean on = ChargeBoot.isOn();
+                String r = ChargeBoot.set(!on);
+                refresh();
+                toast(r);
+            }
+        });
+        chargeBtn.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                String r = ChargeBoot.restore();
+                refresh();
+                toast(r);
+                return true;
+            }
+        });
+        chargeRow.addView(chargeBtn, cell());
+        chargeRow.addView(new TextView(this), cell());
+        chargeRow.addView(new TextView(this), cell());
+        root.addView(chargeRow, rowFull());
 
         // 6) 日志区（占满剩余高度）
         log = new TextView(this);
@@ -580,6 +605,12 @@ public class MainActivity extends Activity {
         dlnaBtn.setText("投屏 " + (dlnaOn ? (dmAlive ? "✓接收中" : "·等待") : "✗已关"));
 
         channelBtn.setText("通道 " + channelShort(Prefs.inputChannel(this)));
+
+        // 插电自动开机（长按 = 恢复原状）
+        if (chargeBtn != null) {
+            ChargeBoot.reloadAsync();
+            chargeBtn.setText("插电开机 " + (ChargeBoot.cachedOn() ? "✓开" : "✗关") + "·长按恢复");
+        }
 
         // 只在内容变化时 setText：每秒全量重设 300 行会白耗主线程，也会把用户滚动位置顶回顶部
         String cur = L.snapshot();

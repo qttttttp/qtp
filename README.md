@@ -1330,3 +1330,33 @@ SmartControlRecordTable
 
 **注意**：改了 `HtAccessibility.java` 后**必须重新编译 APK** 才能拿到代码层修复；
 Magisk 脚本是立即生效的临时兜底，两者不冲突，建议都上。
+
+
+## 插电自动开机（关机插充电器自动进系统）
+
+**开关名字**：`插电开机`（界面按钮）/ 命令 `~插电开机~`
+
+**机理**：华为/荣耀 EMUI 关机后插充电器进入充电模式，该模式下运行的是
+`/sbin/charger`。它读系统属性 `ro.config.bootincharge`，为 `true` 时置位
+`is_needed_reboot`，即条件满足后自动重启进系统。`ro.*` 属性只在开机时从
+build.prop 加载，所以必须改 `/system/build.prop`（需 root）。
+
+**命令**：
+
+| 命令 | 作用 |
+|---|---|
+| `~插电开机~` | 查询：返回 `OK(插电自动开机=开/关（本次开机属性=…）备份=有/无)` |
+| `~插电开机~ on=1` | 开启：写入 `ro.config.bootincharge=true`（重启后生效） |
+| `~插电开机~ on=0` | 关闭：从 build.prop 剔除那一行 |
+| `~插电开机~ restore` | 恢复原状：按行剔除 + 清掉备份文件（幂等，重复执行安全） |
+
+**界面**：底部按钮行「插电开机 ✓开 / ✗关 · 长按恢复」——点一下切换开/关，长按恢复原状。
+
+**安全设计**：
+- 状态以 `/system/build.prop` 为准（`grep -c '^ro.config.bootincharge=true'`），
+  不依赖运行时 `getprop`（setprop 的临时值会误导）。
+- 恢复用的是「按行剔除」而非「拷备份回去」：备份可能是本功能写入后的快照，
+  拷回去等于把开关又带回来。按行剔除幂等、任意顺序重复执行都安全。
+- 改完文件后 `chmod 600` + `restorecon` 保住 `u:object_r:system_file:s0` 上下文与权限。
+- 界面每秒 refresh 一次，故状态用 `reloadAsync()` 后台线程读 + `cachedOn()` 缓存，
+  绝不在主线程 exec（避免厂商 ROM 的 App Freeze 判定）。

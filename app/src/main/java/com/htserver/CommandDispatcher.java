@@ -170,6 +170,16 @@ public final class CommandDispatcher {
                 return "OK(DLNA/投屏收到连接或播放时自动亮屏="
                         + (Prefs.dlnaWakeOnPlay(ctx) ? "开" : "关") + ")";
             }
+            if ("插电开机".equals(name)) {
+                // arg: "on=1" / "on=0" / "restore" / 空=查询
+                String a3 = arg == null ? "" : arg.trim();
+                if (a3.startsWith("on=")) {
+                    boolean on = "1".equals(a3.substring(3).trim());
+                    return ChargeBoot.set(on);
+                }
+                if ("restore".equalsIgnoreCase(a3)) return ChargeBoot.restore();
+                return "OK(" + ChargeBoot.status() + ")";
+            }
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);
