@@ -1289,3 +1289,44 @@ OK(已保存 /sdcard/xxx.sh · 1234B) | OK(已执行脚本 xxx.sh · root=有)
 DLNA 投屏推流 亮屏：屏幕已亮，无需唤醒
 DLNA 投屏推流 亮屏结果: OK(屏幕灭): root键=uid=0...; 全屏通知=已发; ...
 ```
+
+
+## 开机自启兜底（厂商「应用启动管理」拦截 BOOT_COMPLETED 的修复）
+
+**现象**：华为 / 荣耀 EMUI（以及 MIUI、ColorOS 等带「应用启动管理」的 ROM）上，
+ht-server **开机后进程存在、但 8765/8766/8888 一个端口都没监听**，
+`dumpsys activity services com.htserver` 里只有 `HtAccessibility`，没有 `HtService`。
+
+**根因**：这类 ROM 的「应用启动管理」会**直接拦截并丢弃本应用的
+`BOOT_COMPLETED` 静态广播**，`BootReceiver.onReceive()` 永远不执行，
+`HtService.start()` 也就永远不发起——**没有任何异常、没有崩溃、日志里干干净净**，
+是静默失败。证据（EMUI 9.1，华为 SmartControl 拦截记录表）：
+
+```
+SmartControlRecordTable
+  _id=9  com.htserver  caller=com.htserver  startupResult=0  totalCount=8
+  _id=11 com.htserver  caller=com.htserver  startupResult=0  totalCount=12
+  _id=13 com.htserver  caller=com.htserver  startupResult=0  totalCount=9
+```
+
+`startupResult=0` = 被拒绝。同样的表里 Magisk、OK影视、MX Player 也都是 `0`。
+
+**为什么进程还在**：设备上开了无障碍服务，系统开机后会主动 bind 该服务，
+进程被系统拉起——这就是「进程活着、端口全不通」的原因，
+**进程存在并不代表 BootReceiver 执行过**。
+
+**两层修复**：
+
+1. **代码层（本包，`HtAccessibility.java`）**：在 `onServiceConnected()` 里
+   顺带调用 `HtService.start(this)`。无障碍服务是系统开机后主动 bind 的、
+   不受「应用启动管理」拦截，因此这条路径**必然可达**，绕过广播被丢的问题。
+
+2. **系统层（Magisk 开机脚本，不改 APK 立即生效）**：放一个脚本到
+   `/data/adb/service.d/ht_autostart.sh`，开机后轮询 8765，未监听就
+   `am start-foreground-service -n com.htserver/.HtService`，最多 10 次。
+
+**验证方法**：`am stopservice com.htserver/.HtService` 确认端口消失，
+再 `sh /data/adb/service.d/ht_autostart.sh`，30 秒内 8765 应重新 LISTEN。
+
+**注意**：改了 `HtAccessibility.java` 后**必须重新编译 APK** 才能拿到代码层修复；
+Magisk 脚本是立即生效的临时兜底，两者不冲突，建议都上。

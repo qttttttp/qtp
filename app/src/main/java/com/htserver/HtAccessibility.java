@@ -30,6 +30,19 @@ public class HtAccessibility extends AccessibilityService {
         super.onServiceConnected();
         instance = this;
         L.i("无障碍服务已连接（无 root 引擎可用）");
+
+        // 兜底自启：厂商「应用启动管理」会拦截 BOOT_COMPLETED
+        // （华为 SmartControl 直接记 startupResult=0 丢弃），BootReceiver 永远不执行，
+        // HtService 也就不启动、端口全不通。但无障碍服务是系统开机后
+        // 主动 bind 的，进程必然被拉起，这里顺带把 HtService 拉起。
+        if (HtService.get() == null) {
+            try {
+                HtService.start(this);
+                L.i("已由无障碍连接顺带拉起 HtService（绕过厂商开机广播拦截）");
+            } catch (Throwable t) {
+                L.w("无障碍顺带拉起 HtService 失败: " + t);
+            }
+        }
     }
 
     @Override
