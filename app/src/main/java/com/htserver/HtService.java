@@ -86,6 +86,22 @@ public class HtService extends Service {
             } else {
                 L.i("尚无局域网 IP（WiFi 未连/热点未开），等有 IP 后自动拉起服务");
             }
+            // 开机自启 sh 脚本：在后台跑，不卡此处初始化
+            try {
+                final Context ctx0 = this;
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            String r = BootSh.runIfEnabled(ctx0);
+                            L.i("开机脚本执行: " + r);
+                        } catch (Throwable t) {
+                            L.w("开机脚本异常: " + t);
+                        }
+                    }
+                }, "ht-bootsh").start();
+            } catch (Throwable t) {
+                L.w("开机脚本启动失败: " + t);
+            }
         } catch (Throwable t) {
             L.e("服务初始化失败: " + t);
         }

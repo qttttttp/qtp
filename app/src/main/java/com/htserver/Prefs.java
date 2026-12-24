@@ -33,6 +33,10 @@ public final class Prefs {
     private static final String DLNA_WAKE_ON_PLAY = "dlna_wake_on_play";
     // 上传 .sh 脚本后是否由服务端执行（默认关，上传时可用 run=1 单次强制执行）
     private static final String FILE_AUTO_RUN_SH = "file_auto_run_sh";
+    // 开机自启脚本：目录（相对文件仓库根，如 "scripts"）+ 选中的脚本文件名列表（逗号分隔）
+    private static final String BOOT_SH_DIR = "boot_sh_dir";
+    private static final String BOOT_SH_LIST = "boot_sh_list";
+    private static final String BOOT_SH_ENABLE = "boot_sh_enable";
 
     private Prefs() {}
 
@@ -125,6 +129,16 @@ public final class Prefs {
     /** 上传 .sh 后是否由服务端自动执行（默认关）。 */
     public static boolean fileAutoRunSh(Context c) { return p(c).getBoolean(FILE_AUTO_RUN_SH, false); }
     public static void setFileAutoRunSh(Context c, boolean v) { p(c).edit().putBoolean(FILE_AUTO_RUN_SH, v).commit(); }
+
+    /** 开机自启脚本：总开关（默认关）。 */
+    public static boolean bootShEnabled(Context c) { return p(c).getBoolean(BOOT_SH_ENABLE, false); }
+    public static void setBootShEnabled(Context c, boolean v) { p(c).edit().putBoolean(BOOT_SH_ENABLE, v).commit(); }
+    /** 开机自启脚本目录（相对文件仓库根；空=仓库根）。 */
+    public static String bootShDir(Context c) { return p(c).getString(BOOT_SH_DIR, ""); }
+    public static void setBootShDir(Context c, String v) { p(c).edit().putString(BOOT_SH_DIR, v == null ? "" : v).commit(); }
+    /** 选中的脚本（相对于 bootShDir 的文件名，逗号分隔；空=全部不选）。 */
+    public static String bootShList(Context c) { return p(c).getString(BOOT_SH_LIST, ""); }
+    public static void setBootShList(Context c, String v) { p(c).edit().putString(BOOT_SH_LIST, v == null ? "" : v).commit(); }
 
     //------------------------------------------------------------------
     // 已废弃：MediaProjection 令牌持久化

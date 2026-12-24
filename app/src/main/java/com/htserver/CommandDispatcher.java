@@ -180,6 +180,7 @@ public final class CommandDispatcher {
                 if ("restore".equalsIgnoreCase(a3)) return ChargeBoot.restore();
                 return "OK(" + ChargeBoot.status() + ")";
             }
+            if ("开机脚本".equals(name)) return bootSh(arg);
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);
@@ -246,6 +247,38 @@ public final class CommandDispatcher {
         boolean ok = ExternalIme.play(ctx, url);
         L.i("DLNA 手工投屏: " + url + " → " + (ok ? "已转交播放器" : "失败"));
         return ok ? "OK(已转交播放器)" : "ERR: 播放器 Intent 未发出";
+    }
+
+    /**
+     * ~开机脚本~ 命令：
+     *   空 = 查询；ls = 列出目录下的 .sh；
+     *   dir=xxx 设置目录；list=a.sh,b.sh 设置勾选；on=1/0 开关。
+     */
+    private String bootSh(String arg) {
+        String a = arg == null ? "" : arg.trim();
+        FileManager fm = fileManager();
+        if ("ls".equalsIgnoreCase(a)) {
+            java.util.List<String> names = BootSh.listFolder(fm, Prefs.bootShDir(ctx));
+            return "OK(目录=" + Prefs.bootShDir(ctx) + " 脚本=" + names + ")";
+        }
+        if (a.startsWith("dir=")) {
+            String v = a.substring(4).trim();
+            Prefs.setBootShDir(ctx, v);
+            return "OK(开机脚本目录=" + v + " 内文件=" + BootSh.listFolder(fm, v) + ")";
+        }
+        if (a.startsWith("list=")) {
+            String v = a.substring(5).trim();
+            Prefs.setBootShList(ctx, v);
+            return "OK(开机脚本勾选=" + v + ")";
+        }
+        if (a.startsWith("on=")) {
+            boolean on = "1".equals(a.substring(3).trim());
+            Prefs.setBootShEnabled(ctx, on);
+            return "OK(开机脚本开关=" + (on ? "开" : "关") + ")";
+        }
+        return "OK(开机脚本=开关:" + (Prefs.bootShEnabled(ctx) ? "开" : "关")
+                + " 目录:" + Prefs.bootShDir(ctx)
+                + " 勾选:" + Prefs.bootShList(ctx) + ")";
     }
 
     private String doKey(String arg) {

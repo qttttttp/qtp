@@ -201,7 +201,16 @@ public final class NoRootExecutor {
     public String wakeScreen() {
         PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
         boolean interactive = false;
-        try { if (pm != null) interactive = pm.isInteractive(); } catch (Throwable ignored) {}
+        // isInteractive() 是 API 20+；API 19（Android 4.4）上直接调会抛
+        // NoSuchMethodError，被 catch 吃掉后 interactive 恒为 false，
+        // 于是「屏幕明明亮着」也走完整套亮屏，且启动的透明
+        // WakeActivity 会把刚拉起的 MX Player 顶到后台 →「投屏后没有前台播放」。
+        try {
+            if (pm != null) {
+                if (android.os.Build.VERSION.SDK_INT >= 20) interactive = pm.isInteractive();
+                else interactive = pm.isScreenOn();
+            }
+        } catch (Throwable ignored) {}
         if (interactive) return "OK(屏幕已亮)";
 
         StringBuilder trace = new StringBuilder("亮屏(屏幕灭): ");

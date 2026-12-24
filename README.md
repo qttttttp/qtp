@@ -1455,3 +1455,35 @@ socket 保持 listen；屏幕熄灭后 CPU 休眠，但 WiFi 收到 TCP 包会�
 
 这样：开机时 WiFi 未连/热点未开 → 不起端口；一旦连上 WiFi 或开热点（有 IP）→ 15 秒内自动拉起；
 WiFi 断开 → 自动停掉端口，不再白听。
+
+
+## 开机自启 sh 脚本（指定文件夹 + 多选）
+
+**需求**：开机时自动跑一批 .sh；能指定脚本所在文件夹，并可以勾选多个。
+
+**实现**（`BootSh.java` + `Prefs` + `CommandDispatcher` + `MainActivity`）：
+
+| 项 | 说明 |
+|---|---|
+| 配置（Prefs） | `boot_sh_enable`（总开关）、`boot_sh_dir`（相对仓库根的文件夹，如 `scripts` / `Download/scripts`）、`boot_sh_list`（逗号分隔的已选文件名） |
+| `BootSh.listFolder(fm, dir)` | 列出该目录下的 .sh（排序），供界面勾选/命令查询 |
+| `BootSh.runIfEnabled(ctx)` | 开关开 + 有勾选时，逐个调 `FileManager.runSh()` 执行；目录不存在/文件缺失会跳过并记日志 |
+| `HtService.initAll()` | 初始化完在后台线程调 `BootSh.runIfEnabled()`（不卡初始化） |
+| 命令 | `~开机脚本~`（查询）/ `ls`（列目录）/ `dir=scripts`（设目录）/ `list=a.sh,b.sh`（设勾选）/ `on=1|0`（总开关） |
+| 界面 | 「权限/自启动」菜单 → 「开机自启脚本 (sh)」→ 总开关 / 设文件夹 / 多选脚本（`setMultiChoiceItems`） |
+
+実行方式同 `FileManager.runSh`：先拷到 `/data/local/tmp`（`/sdcard` 是 noexec），`sh <路径>` 显式解释器，不依赖 +x。
+
+## Android 4.4 投 MX Player 后没在前台播放（修复）
+
+**现象**：Android 4.4（API 19）上 DLNA 推流给 MX Player，播放器起来又退到后台。
+
+**根因**（两处）：
+
+1. `NoRootExecutor.wakeScreen()` 用 `pm.isInteractive()` —— **API 20+**，在 API 19 上抛
+   `NoSuchMethodError` 被 catch 吞掉 → `interactive` 恒为 false → **屏幕明明是亮的也走完整套亮屏**，
+   其中包含启动透明 `WakeActivity`（会上前台），把刚起来的 MX Player 顶到后台。
+   修复：API < 20 用 `pm.isScreenOn()` 代替。
+2. `DmServer.pushToPlayer()` 里 `wakeScreenIfOff(...)` 是异步线程，紧跟着 `ExternalIme.play(uri)`
+   会跟它抢前台；而且 `WakeActivity` 要 1.2 秒后才 `finish()`。
+   修复：`wakeScreenIfOff(why, sync=true)` 同步跑，并等 1.5 秒（等透明 Activity 退场）再启动播放器。

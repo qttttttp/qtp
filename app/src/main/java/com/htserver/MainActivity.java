@@ -777,7 +777,8 @@ public class MainActivity extends Activity {
                 "应用详情（自启动 / 后台弹窗 / 省电）",
                 "通知使用权（用会话控制 OK影视 播放）",
                 "无障碍设置",
-                "修改系统设置（全局亮度 ~亮度~sys）"
+                "修改系统设置（全局亮度 ~亮度~sys）",
+                "开机自启脚本 (sh)"
         };
         new AlertDialog.Builder(this)
                 .setTitle("权限设置")
@@ -788,7 +789,8 @@ public class MainActivity extends Activity {
                         else if (which == 2) openAppDetails();
                         else if (which == 3) openNotificationAccess();
                         else if (which == 4) openAccessibility();
-                        else openWriteSettings();
+                        else if (which == 5) openWriteSettings();
+                        else showBootShDialog();
                     }
                 })
                 .show();
@@ -835,6 +837,90 @@ public class MainActivity extends Activity {
             toast("无法直达该文件权限页，请在应用详情里找「所有文件访问」：" + t);
             openAppDetails();
         }
+    }
+
+    /**
+     * 开机自启 sh 脚本对话框：
+     * 选目录 → 列出该目录 .sh 多选（可多选）+ 总开关。
+     */
+    private void showBootShDialog() {
+        final String[] opts = {
+                "总开关：" + (Prefs.bootShEnabled(this) ? "✓开" : "✗关") + "（点一下切换）",
+                "开环子目录：" + (Prefs.bootShDir(this).length() == 0 ? "（仓库根）" : Prefs.bootShDir(this)),
+                "选脚本（多选）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("开机自启脚本")
+                .setItems(opts, new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        if (which == 0) {
+                            boolean nv = !Prefs.bootShEnabled(MainActivity.this);
+                            Prefs.setBootShEnabled(MainActivity.this, nv);
+                            toast("开机脚本=" + (nv ? "开" : "关"));
+                            showBootShDialog();
+                        } else if (which == 1) {
+                            final EditText et = new EditText(MainActivity.this);
+                            et.setText(Prefs.bootShDir(MainActivity.this));
+                            et.setHint("相对路径，如 scripts 或 Download/scripts");
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("开机脚本目录")
+                                    .setView(et)
+                                    .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener() {
+                                        public void onClick(android.content.DialogInterface dd, int w) {
+                                            Prefs.setBootShDir(MainActivity.this, et.getText().toString().trim());
+                                            showBootShDialog();
+                                        }
+                                    })
+                                    .setNegativeButton("取消", null)
+                                    .show();
+                        } else {
+                            pickBootShScripts();
+                        }
+                    }
+                })
+                .show();
+    }
+
+    /** 列出 bootShDir 下的 .sh，多选（多选框）。 */
+    private void pickBootShScripts() {
+        FileManager fm = HtService.sFileManager;
+        if (fm == null) {
+            toast("服务尚未就绪，稍后再试");
+            return;
+        }
+        final java.util.List<String> all = BootSh.listFolder(fm, Prefs.bootShDir(this));
+        if (all.isEmpty()) {
+            toast("该目录下没有 .sh 脚本：" + Prefs.bootShDir(this));
+            return;
+        }
+        java.util.Set<String> cur = new java.util.HashSet<String>();
+        String l = Prefs.bootShList(this);
+        if (l != null) for (String x : l.split(",")) if (x != null && x.trim().length() > 0) cur.add(x.trim());
+        final boolean[] checked = new boolean[all.size()];
+        for (int i = 0; i < all.size(); i++) checked[i] = cur.contains(all.get(i));
+        new AlertDialog.Builder(this)
+                .setTitle("选开机要跑的脚本（多选）")
+                .setMultiChoiceItems(all.toArray(new String[0]), checked,
+                        new android.content.DialogInterface.OnMultiChoiceClickListener() {
+                            public void onClick(android.content.DialogInterface dd, int i, boolean isChecked) {
+                                checked[i] = isChecked;
+                            }
+                        })
+                .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface dd, int w) {
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < all.size(); i++) {
+                            if (!checked[i]) continue;
+                            if (sb.length() > 0) sb.append(',');
+                            sb.append(all.get(i));
+                        }
+                        Prefs.setBootShList(MainActivity.this, sb.toString());
+                        Prefs.setBootShEnabled(MainActivity.this, sb.length() > 0);
+                        toast("开机脚本已保存: " + sb);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 打开「修改系统设置」授权页：全局亮度 ~亮度~sys 需要 WRITE_SETTINGS。 */

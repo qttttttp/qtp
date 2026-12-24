@@ -618,16 +618,30 @@ public final class DmServer {
      * 开关由 {@link Prefs#dlnaWakeOnPlay(Context)} 控制，默认开。
      */
     private void wakeScreenIfOff(final String why) {
+        wakeScreenIfOff(why, false);
+    }
+
+    /**
+     * 亮屏。sync=true 时在当前线程等亮屏完成再返回
+     * （用于投屏推流：必须先亮屏再拉播放器，否则透明的
+     * WakeActivity 会后到把播放器顶到后台 →「投屏后没前台播放」）。
+     */
+    private void wakeScreenIfOff(final String why, final boolean sync) {
         try {
             if (!Prefs.dlnaWakeOnPlay(ctx)) return;
         } catch (Throwable ignored) { return; }
-        Thread t = new Thread(new Runnable() {
+        Runnable r = new Runnable() {
             @Override public void run() {
                 try {
                     android.os.PowerManager pm = (android.os.PowerManager)
                             ctx.getSystemService(Context.POWER_SERVICE);
                     boolean interactive = false;
-                    try { if (pm != null) interactive = pm.isInteractive(); } catch (Throwable ignored) {}
+                    try {
+                        if (pm != null) {
+                            if (android.os.Build.VERSION.SDK_INT >= 20) interactive = pm.isInteractive();
+                            else interactive = pm.isScreenOn();
+                        }
+                    } catch (Throwable ignored) {}
                     if (interactive) {
                         L.i("DLNA " + why + " 亮屏：屏幕已亮，无需唤醒");
                         return;
@@ -638,14 +652,24 @@ public final class DmServer {
                     L.w("DLNA " + why + " 亮屏失败: " + e);
                 }
             }
-        }, "dlna-wake");
+        };
+        if (sync) {
+            r.run();
+            // 注意：亮屏会多等 1.5 秒 ——透明 WakeActivity 属于前台启动的
+            // Activity，1.2 秒后才自己 finish；若在它退场前就去启动播放器，
+            // 播放器就被它抽到后台。等它结束再继续；
+            // 若屏幕本来就亮（未走亮屏），这里不会白等。
+            try { Thread.sleep(1500); } catch (Throwable ignored) {}
+            return;
+        }
+        Thread t = new Thread(r, "dlna-wake");
         t.setDaemon(true);
         t.start();
     }
 
     /** 核心：把收到的网络地址交给外部播放器（复用「播放器广播」Intent 配置）。 */
     private String pushToPlayer(String uri, String meta) {
-        wakeScreenIfOff("投屏推流");
+        wakeScreenIfOff("投屏推流", true);   // 同步：先亮屏再拉播放器
         curUri = uri;
         curMeta = meta == null ? "" : meta;
         transport = "TRANSITIONING";
