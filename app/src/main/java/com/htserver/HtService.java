@@ -75,9 +75,17 @@ public class HtService extends Service {
             env = e;
             dispatcher = new CommandDispatcher(this, e);
             sFileManager = dispatcher.fileManager();
-            startServers();
+            // 不在这里直接 startServers()：
+            // 只有「有局域网 IP」时才应该起端口（WiFi 未连、热点未开时
+            // 监听起来也没人能连，白耗电）。由端口巡检（每 15 秒）
+            // 发现有 IP 后再起。
             inited = true;
             acquireLocks();
+            if (LanNet.hasIp()) {
+                startServers();
+            } else {
+                L.i("尚无局域网 IP（WiFi 未连/热点未开），等有 IP 后自动拉起服务");
+            }
         } catch (Throwable t) {
             L.e("服务初始化失败: " + t);
         }
@@ -85,7 +93,7 @@ public class HtService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (inited && cmdServer == null && imgServer == null) startServers();
+        if (inited && cmdServer == null && imgServer == null && LanNet.hasIp()) startServers();
         return START_STICKY; // 被系统杀掉后尝试重启
     }
 
@@ -175,12 +183,20 @@ public class HtService extends Service {
                         boolean single = Prefs.cmdPort(HtService.this) == Prefs.imgPort(HtService.this);
                         boolean cmdOk = cmdServer != null && cmdServer.isAlive();
                         boolean imgOk = single || (imgServer != null && imgServer.isAlive());
-                        if (!cmdOk || !imgOk) {
-                            L.w("端口巡检：命令" + (cmdOk ? "正常" : "失效")
-                                    + " / 图片" + (single ? "（单端口）" : (imgOk ? "正常" : "失效"))
-                                    + "，正在重建监听…");
-                            startServers();
-                            if (cmdServer != null && cmdServer.isAlive()) L.i("端口已恢复");
+                        boolean hasIp = LanNet.hasIp();
+                        if (hasIp) {
+                            // 有局域网 IP：没起或已失效 → 重建监听
+                            if (!cmdOk || !imgOk) {
+                                L.w("端口巡检：命令" + (cmdOk ? "正常" : "失效")
+                                        + " / 图片" + (single ? "（单端口）" : (imgOk ? "正常" : "失效"))
+                                        + "，正在重建监听…");
+                                startServers();
+                                if (cmdServer != null && cmdServer.isAlive()) L.i("端口已恢复");
+                            }
+                        } else if (cmdOk || imgOk) {
+                            // 无局域网 IP（WiFi 断开 / 热点关闭）：停掉端口，不白白监听
+                            L.w("局域网 IP 已丢失，停止端口监听，等重新有 IP 后再起");
+                            stopServers();
                         }
                     } catch (Throwable e) {
                         L.w("端口巡检异常: " + e);
@@ -242,6 +258,10 @@ public class HtService extends Service {
             new Thread(new Runnable() {
                 public void run() { initAll(); }
             }, "ht-init").start();
+            return;
+        }
+        if (!LanNet.hasIp()) {
+            L.w("局域网 IP 尚未就绪，端口暂不启动（等 WiFi/热点/有线就绪后自动拉起）");
             return;
         }
         startServers();

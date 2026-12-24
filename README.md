@@ -1430,3 +1430,28 @@ socket 保持 listen；屏幕熄灭后 CPU 休眠，但 WiFi 收到 TCP 包会�
   带 `acquire(4000)` 超时，只在「关机/熄屏时叫醒」那一刻用 4 秒。
 - DLNA `MulticastLock`（`ht-dlna`）：SSDP 组播监听必需，不持 CPU 唤醒，
   随 DLNA 开关启停。
+
+
+## 有局域网 IP 才拉起服务（WiFi/热点/有线就绪时）
+
+**需求**：等连上 WiFi 之后才拉起服务，或者自建热点（有局域网 IP）时才拉起；
+没 IP 时不该监听（端口 listen 了也没人能连，白耗电）。
+
+**实现**：新增 `LanNet.java`：
+
+- `LanNet.localIpv4()`：遍历 `NetworkInterface`，取第一个 **非回环 IPv4 且网卡 up** 的 IP；
+  优先 `wlan*` / `eth*` / `ap*` / `swlan*` / `softap*` / `rndis*`（覆盖普通 WiFi、
+  自建热点 ap0/swlan0、USB 共享网卡），其它网卡作备用。
+- `LanNet.hasIp()`：`localIpv4() != null`。
+
+**接在 4 个入口**（`HtService.java`）：
+
+| 入口 | 行为 |
+|---|---|
+| `initAll()` | 初始化完不直接 `startServers()`；`LanNet.hasIp()` 为真才起，否则日志「尚无局域网 IP…等有 IP 后自动拉起服务」 |
+| `onStartCommand()` | 同样加 `&& LanNet.hasIp()` 才 `startServers()` |
+| `restartServers()`（界面改端口） | 无 IP 时只记日志不起端口 |
+| 端口巡检（每 15 秒） | 有 IP → 没起/失效就 `startServers()`；**无 IP 且还在监听 → `stopServers()`**（并释放 DLNA MulticastLock）；IP 回来后下一轮巡检会自动重建 |
+
+这样：开机时 WiFi 未连/热点未开 → 不起端口；一旦连上 WiFi 或开热点（有 IP）→ 15 秒内自动拉起；
+WiFi 断开 → 自动停掉端口，不再白听。
