@@ -1399,3 +1399,34 @@ build.prop 加载，所以必须改 `/system/build.prop`（需 root）。
 - `~截屏~` → 「系统版本过低且无 root，无法截图」（MediaProjection 需 API 21+）
 - `~点击~` / `~按键~` → 无可用引擎（无障碍手势需 API 24+，API 19 只能靠 root）
 - `~应用开~` → 后台启动被系统拦截（需开「后台弹出界面」权限）
+
+
+## 保活机制：与 Tasker 一致（不持常驻唤醒锁）
+
+**旧实现的问题（123.8 实测，19.5 小时统计）**：
+
+```
+dumpsys power:  PARTIAL_WAKE_LOCK 'htserver:cpu' ACQ=-21m51s LONG  (uid=10219 pkg=com.htserver)
+batterystats:   UID u0a219: 136mAh  (cpu=8.66mAh  wakelock=127mAh 19h30m46s)
+```
+
+`acquireLocks()` 里 `wakeLock.acquire()` 没有 timeout、`wifiLock` 用
+`WIFI_MODE_FULL_HIGH_PERF` 也一直持有，导致 `mHoldingWakeLockSuspendBlocker=true`，
+**CPU 从不能休眠** → 待机耗电翻倍。
+
+**Tasker 的做法（同机实测）**：只靠「前台服务 + 常驻通知」，不持唤醒锁。
+19.5 小时仅消耗 **0.446 秒**唤醒锁、整体 **0.694mAh**。
+
+**修改**：`HtService.acquireLocks()` 不再调用 `acquire()`（`wakeLock` / `wifiLock`
+字段保留以便 `releaseLocks()` 兜底释放），日志改为
+「保活：仅前台服务+通知（与 Tasker 同机制），不持唤醒锁（省电）」。
+
+**为什么还能收到命令**：前台服务（`startForeground`）让进程不被回收、
+socket 保持 listen；屏幕熄灭后 CPU 休眠，但 WiFi 收到 TCP 包会唤醒 CPU 处理，
+首次请求可能有几百毫秒唤醒延迟（Tasker 同样如此）。
+
+**保留的锁**（不是常驻、或功能必需）：
+- `NoRootExecutor` 亮屏：`SCREEN_BRIGHT_WAKE_LOCK + ACQUIRE_CAUSES_WAKEUP`，
+  带 `acquire(4000)` 超时，只在「关机/熄屏时叫醒」那一刻用 4 秒。
+- DLNA `MulticastLock`（`ht-dlna`）：SSDP 组播监听必需，不持 CPU 唤醒，
+  随 DLNA 开关启停。

@@ -124,33 +124,22 @@ public class HtService extends Service {
     }
 
     /**
-     * 持 CPU / WiFi 唤醒锁：尽量让进程不进入深度休眠。
-     * 注意：这挡不住 Doze 与厂商 hibernation（它们不看应用锁），但能避免 WiFi 省电导致
-     * 的「人还在、端口却连不上」，也减少休眠→恢复的抖动。
+     * 保活：与 Tasker 同一套机制——仅靠「前台服务 + 常驻通知」，
+     * 不再常驻持 PARTIAL_WAKE_LOCK / WiFi HighPerf 锁。
+     *
+     * <p>原因（2023-12 在 123.8 实测）：旧实现一直 acquire() 不释放，
+     * 19 小时里持有唤醒锁 19h30m（dumpsys power: ACQ LONG），
+     * mHoldingWakeLockSuspendBlocker=true → CPU 从不能休眠，
+     * 待机耗电大幅上升（batterystats：uid 10219 wakelock=127mAh）。
+     *
+     * <p>为什么不需要锁：前台服务（startForeground）足以让进程不被回收、
+     * socket 保持 listen；屏幕熄灭后 CPU 休眠，但 WiFi 收到 TCP 包会唤醒 CPU，
+     * 命令仍能被处理（Tasker 的 HTTP 服务就是这么做：
+     * 同一台机 19.5 小时仅消耗 0.446 秒唤醒锁、整体 0.694mAh）。
      */
     private void acquireLocks() {
-        try {
-            if (wakeLock == null) {
-                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                if (pm != null) {
-                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "htserver:cpu");
-                    wakeLock.setReferenceCounted(false);
-                    wakeLock.acquire();
-                }
-            }
-            if (wifiLock == null) {
-                WifiManager wm = (WifiManager) getApplicationContext()
-                        .getSystemService(Context.WIFI_SERVICE);
-                if (wm != null) {
-                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "htserver:wifi");
-                    wifiLock.setReferenceCounted(false);
-                    wifiLock.acquire();
-                }
-            }
-            L.i("已持有 CPU / WiFi 唤醒锁（减少休眠断连）");
-        } catch (Throwable t) {
-            L.w("获取唤醒锁失败: " + t);
-        }
+        // 故意不 acquire()：仅保留前台服务 + 通知的保活机制。
+        L.i("保活：仅前台服务+通知（与 Tasker 同机制），不持唤醒锁（省电）");
     }
 
     private void releaseLocks() {
