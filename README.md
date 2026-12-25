@@ -1497,3 +1497,12 @@ WiFi 断开 → 自动停掉端口，不再白听。
 - 充电判断：`/sys/class/power_supply/*/status` 任一含 Charging
 - 关机需 root
 - 新类：ChargeTimer.java、ChargeCancelReceiver.java（Manifest 已注册 CHARGE_CANCEL 广播）
+
+## 机型推荐卸载清单（v16 新增）
+
+`DebloatRecommended.java`：按 Build.MODEL/DEVICE/PRODUCT 匹配机型，命中则其包直接标【选】（不再依赖「有第三方同类接替」判定）。
+
+- 内置：BLA-AL00（Mate 10 Pro / EMUI 9.1）实测可卸 51 项
+- 优先级：推荐清单 > 族白名单（但 PROTECT 硬保护仍拦）
+- 新增机型：往 DebloatRecommended.MODELS 里加一项即可
+- 候选头部会多一行「机型推荐卸载清单（MODEL）：N 项」

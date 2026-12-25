@@ -46,6 +46,9 @@ public final class Debloater {
     public static final String GUARD_SH = "ht_debloat_guard.sh";
     public static final String KEEPALIVE_SH = "ht_keepalive.sh";
 
+    /** ★ RECOMMENDED_LIST：当前机型的实测推荐卸载包集合（每次扫描前刷新）。 */
+    private Set<String> recommendedForDevice = new LinkedHashSet<String>();
+
     public Debloater(Context c) {
         this.ctx = c;
     }
@@ -255,6 +258,11 @@ public final class Debloater {
         String cat = categoryOf(target.pkg, target.label);
         String catLabel = categoryLabel(cat);
 
+        // ★ RECOMMENDED_LIST：命中当前机型的实测推荐卸载清单 → 直接选（不依赖第三方接替判定）
+        if (recommendedForDevice.contains(target.pkg)) {
+            return new Decision(true, "机型推荐清单（" + DebloatRecommended.deviceTag() + " 实测可卸）", cat.length() == 0 ? "未归类" : catLabel);
+        }
+
         // 无法判断分类
         if (cat.length() == 0) {
             if (target.system || target.preinstalled) {
@@ -398,6 +406,8 @@ public final class Debloater {
         Set<String> wl = DebloatWhitelist.whitelist(sel);
 
         List<PkgInfo> allPkgs = installed();
+        // ★ RECOMMENDED_LIST：刷新当前机型的推荐卸载包集合
+        recommendedForDevice = DebloatRecommended.forDevice();
         List<String> keep = new ArrayList<String>();
         // ★ DECIDE_V3_LOOP：系统应用与第三方应用都列出来，按 decide() 结果分组
         //   readySys = 系统·有第三方接替（选）
@@ -420,6 +430,11 @@ public final class Debloater {
                     white = true;
                     break;
                 }
+            }
+            // ★ RECOMMENDED_LIST：机型实测可卸清单优先于族白名单（但不能突破 PROTECT 硬保护）
+            if (white && recommendedForDevice.contains(p.pkg)
+                    && !DebloatWhitelist.isProtected(p.pkg)) {
+                white = false;
             }
             if (white) {
                 keep.add(p.line(true));
@@ -461,6 +476,11 @@ public final class Debloater {
                 .append("  白名单=").append(wl.size()).append(" 项 ==\n");
         sb.append("设备: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append("  API ").append(Build.VERSION.SDK_INT).append('\n');
+        if (!recommendedForDevice.isEmpty()) {
+            sb.append("-- 机型推荐卸载清单（")
+              .append(DebloatRecommended.deviceTag())
+              .append("）：").append(recommendedForDevice.size()).append(" 项 --\n");
+        }
         sb.append("-- 候选 ").append(readySys.size() + ready3rd.size()
                 + holdSys.size() + hold3rd.size())
                 .append(" 项 · 推荐卸载 ").append(readySys.size() + ready3rd.size())
