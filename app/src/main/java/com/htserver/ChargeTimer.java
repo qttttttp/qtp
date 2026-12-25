@@ -20,7 +20,7 @@ import android.os.Build;
  *                  重新插电则取消           用户点取消或重新插电则中止
  * </pre>
  *
- * <p>充电判断：遍历 {@code /sys/class/power_supply/*/status}，任一含 "Charging" 即视为充电中，
+ * <p>充电判断：遍历 {@code /sys/class/power_supply/<name>/status}，任一含 "Charging" 即视为充电中，
  * 兼容各厂商（华为 hw_power 之外的 battery 节点也能命中）。
  */
 public final class ChargeTimer {

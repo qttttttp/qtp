@@ -1506,3 +1506,8 @@ WiFi 断开 → 自动停掉端口，不再白听。
 - 优先级：推荐清单 > 族白名单（但 PROTECT 硬保护仍拦）
 - 新增机型：往 DebloatRecommended.MODELS 里加一项即可
 - 候选头部会多一行「机型推荐卸载清单（MODEL）：N 项」
+
+## v17：修复 v15/v16 编译失败
+
+`ChargeTimer.java` javadoc 里 `{@code /sys/class/power_supply/*/status}` 中的 `*/` 提前闭合了块注释，导致 javac 报 illegal character。
+已改为 `{@code /sys/class/power_supply/<name>/status}`。
