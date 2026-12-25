@@ -223,6 +223,7 @@ public class HtService extends Service {
                             L.w("局域网 IP 已丢失，停止端口监听，等重新有 IP 后再起");
                             stopServers();
                         }
+                        updateNotificationIfChanged();
                     } catch (Throwable e) {
                         L.w("端口巡检异常: " + e);
                     }
@@ -307,11 +308,26 @@ public class HtService extends Service {
         return null;
     }
 
+    /** NOTIF_TEXT_FIX：通知文本缓存，避免每 15 秒无变化也 notify 一次。 */
+    private volatile String lastNotifText = null;
+
+    /** 通知栏 IP 变化时刷新（WiFi 重连 / 热点开关 / 网线插拔）。 */
+    private void updateNotificationIfChanged() {
+        try {
+            String t = "IP " + localIp() + " · 端口 " + Prefs.cmdPort(this) + " · 点击退出";
+            if (t.equals(lastNotifText)) return;
+            lastNotifText = t;
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(1, buildNotification());
+        } catch (Throwable ignored) {}
+    }
+
     private Notification buildNotification() {
         int smallIcon = statIcon();
         PendingIntent pi = stopPendingIntent();
         String text = "IP " + localIp() + " · 端口 " + Prefs.cmdPort(this)
                 + " · 点击退出";
+        lastNotifText = text;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel("htserver", "ht服务端",
                     NotificationManager.IMPORTANCE_LOW);
@@ -342,15 +358,14 @@ public class HtService extends Service {
         return PendingIntent.getBroadcast(this, 1001, it, flags);
     }
 
+    /** NOTIF_TEXT_FIX：直接用网卡枚举（与端口拉起判定同一口径），
+     *  不用 WifiManager.getConnectionInfo().getIpAddress()——Android 8.1+ 已弃用/常返回 0，
+     *  会导致「实际有 WiFi（热点/网线同样）但通知仍显示未连WiFi」。 */
     private String localIp() {
         try {
-            WifiManager wm = (WifiManager) getApplicationContext()
-                    .getSystemService(Context.WIFI_SERVICE);
-            if (wm == null) return "未知";
-            int i = wm.getConnectionInfo().getIpAddress();
-            if (i == 0) return "未连WiFi";
-            return String.format(Locale.US, "%d.%d.%d.%d",
-                    i & 0xff, (i >> 8) & 0xff, (i >> 16) & 0xff, (i >> 24) & 0xff);
+            String ip = LanNet.localIpv4();
+            if (ip != null && ip.length() > 0) return ip;
+            return "未连WiFi";
         } catch (Throwable t) {
             return "未知";
         }

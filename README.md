@@ -1517,3 +1517,9 @@ WiFi 断开 → 自动停掉端口，不再白听。
 1. `uninstall()` 未刷新 recommendedForDevice（只有 candidates() 赋值）→ 推荐清单里的 6 项被族白名单跳过。
 2. `uninstall()` 白名单判定加 recommendExempt：推荐清单豁免族白名单（PROTECT 仍拦）。
 3. `pm disable-user` 成功输出为 `Package x new state: disabled-user`，原只认 "success" 导致全报 FAIL。
+
+## v19：修复通知栏显示「未连WiFi」但实际有 WiFi
+
+根因：通知文本的 localIp() 用 WifiManager.getConnectionInfo().getIpAddress()（Android 8.1+ 已弃用，常返回 0），
+而端口拉起判定用 LanNet.localIpv4()（网卡枚举）——两者口径不一致 → 服务已起、通知仍显示未连WiFi。
+修复：localIp() 改用 LanNet.localIpv4()（同口径）；watchdog 每 15 秒在 IP 变化时刷新通知。
