@@ -304,6 +304,10 @@ public final class Debloater {
          *  导致这些预装反而变成其它系统应用的「接替方」。 */
         boolean preinstalled;
         boolean enabled;
+        /** WL_VENDOR: 厂商预装件（包名前缀或安装在系统分区），用于候选过滤。
+         *  例：com.vmall.client 在 /system/delapp/，不带 com.huawei. 前缀，
+         *  只看前缀会被当成 AOSP 原生件而永远进不了候选。 */
+        boolean vendorPre;
         long size;
 
         String line(boolean whitelisted) {
@@ -361,6 +365,9 @@ public final class Debloater {
                     || DebloatWhitelist.looksLikeVendorApp(pi.packageName)
                     || DebloatWhitelist.isOemPreinstall(ai.sourceDir, pi.packageName);
             p.enabled = ai.enabled;
+            // WL_VENDOR: 单独记录「厂商预装」（不含纯 AOSP 系统件）
+            p.vendorPre = DebloatWhitelist.looksLikeVendorApp(pi.packageName)
+                    || DebloatWhitelist.isOemPreinstall(ai.sourceDir, pi.packageName);
             String apk = ai.sourceDir;
             if (apk != null) {
                 try {
@@ -408,7 +415,9 @@ public final class Debloater {
         List<PkgInfo> allPkgs = installed();
         // ★ RECOMMENDED_LIST：刷新当前机型的推荐卸载包集合
         recommendedForDevice = DebloatRecommended.forDevice();
-        List<String> keep = new ArrayList<String>();
+        // WL_SELECT: PROTECT 是「卸了系统起不来」的硬保护；其余白名单只是建议保留。
+        List<PkgInfo> wlProtected = new ArrayList<PkgInfo>();
+        List<PkgInfo> wlSoft = new ArrayList<PkgInfo>();
         // ★ DECIDE_V3_LOOP：系统应用与第三方应用都列出来，按 decide() 结果分组
         //   readySys = 系统·有第三方接替（选）
         //   ready3rd = 第三方·未归类（选）
@@ -437,7 +446,8 @@ public final class Debloater {
                 white = false;
             }
             if (white) {
-                keep.add(p.line(true));
+                if (DebloatWhitelist.isProtected(p.pkg)) wlProtected.add(p);
+                else wlSoft.add(p);
                 continue;
             }
             // CAND_V6: 候选只收「预装件」——系统件或厂商预装件（含装在 /data 的可卸预装）。
@@ -447,8 +457,8 @@ public final class Debloater {
             if (!preinstallLike && !all) {
                 continue;   // 非预装件默认不进候选；all=1 才放开到全部已安装包
             }
-            if (p.system && !all && !DebloatWhitelist.looksLikeVendorApp(p.pkg)) {
-                continue;   // 系统件里只看厂商定制件（AOSP 原生件默认不动）
+            if (p.system && !all && !p.vendorPre) {
+                continue;   // 系统件里只看厂商预装件（AOSP 原生件默认不动）
             }
             Decision d = decide(p, allPkgs);
             decMap.put(p, d);
@@ -486,7 +496,10 @@ public final class Debloater {
                 .append(" 项 · 推荐卸载 ").append(readySys.size() + ready3rd.size())
                 .append(" 项共 ").append(human(readyBytes))
                 .append(" · 默认保留 ").append(holdSys.size() + hold3rd.size())
-                .append(" 项共 ").append(human(holdBytes)).append(" --\n");
+                .append(" 项共 ").append(human(holdBytes))
+                .append(" · 白名单 ").append(wlProtected.size() + wlSoft.size())
+                .append(" 项（硬保护 ").append(wlProtected.size())
+                .append(" / 可动 ").append(wlSoft.size()).append("）\n");
 
         // DECIDE_V3_OUT —— 组1：系统应用 · 有第三方同类接替 → 选
         sb.append("-- [选] 系统·有第三方接替 ").append(readySys.size()).append(" 项 --\n");
@@ -520,9 +533,21 @@ public final class Debloater {
               .append(" | ").append(decMap.get(p).reason)
               .append('\n');
         }
-        if (!only) {
-            sb.append("-- 白名单保留 ").append(keep.size()).append(" 项 --\n");
-            for (String s : keep) sb.append(s).append('\n');
+        if (true) {  // WL_SELECT: 白名单组恒下发，客户端需要展示可勾选的白名单
+            sb.append("-- 白名单·可动（建议保留，可勾选） ")
+              .append(wlSoft.size()).append(" 项 --\n");
+            for (PkgInfo p : wlSoft) {
+                sb.append(p.lineMarked(true, "【白名单】"))
+                  .append(" | 白名单项，卸载一般不影响系统启动，可手动勾选")
+                  .append('\n');
+            }
+            sb.append("-- 硬保护·不可卸（卸载会导致系统无法启动） ")
+              .append(wlProtected.size()).append(" 项 --\n");
+            for (PkgInfo p : wlProtected) {
+                sb.append(p.lineMarked(true, "【硬保护】"))
+                  .append(" | 卸载会导致系统无法启动，禁止卸载")
+                  .append('\n');
+            }
         }
         sb.append("== 用法: ~预装卸载~ pkgs=包名1,包名2;sel=").append(sel)
                 .append(";mode=uninstall;dry=1 ==");
@@ -579,7 +604,10 @@ public final class Debloater {
             }
             // ★ RECOMMENDED_LIST：机型实测可卸清单豁免族白名单（PROTECT 已在上面拦掉）
             boolean recommendExempt = recommendedForDevice.contains(pkg);
-            if (!force && !recommendExempt && DebloatWhitelist.isWhitelisted(pkg, sel)) {
+            // WL_SELECT: 客户端显式勾选的软白名单项直接执行（PROTECT 上面已拦）
+            boolean whiteHit = DebloatWhitelist.isWhitelisted(pkg, sel);
+            boolean softWhiteExplicit = whiteHit && flag(m, "wlexplicit");
+            if (whiteHit && !force && !recommendExempt && !softWhiteExplicit) {
                 skipped.add(pkg + "  [白名单，需 force=1]");
                 continue;
             }
