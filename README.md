@@ -1511,3 +1511,9 @@ WiFi 断开 → 自动停掉端口，不再白听。
 
 `ChargeTimer.java` javadoc 里 `{@code /sys/class/power_supply/*/status}` 中的 `*/` 提前闭合了块注释，导致 javac 报 illegal character。
 已改为 `{@code /sys/class/power_supply/<name>/status}`。
+
+## v18：修复卸载阶段的推荐清单豁免与 disable 成功判定
+
+1. `uninstall()` 未刷新 recommendedForDevice（只有 candidates() 赋值）→ 推荐清单里的 6 项被族白名单跳过。
+2. `uninstall()` 白名单判定加 recommendExempt：推荐清单豁免族白名单（PROTECT 仍拦）。
+3. `pm disable-user` 成功输出为 `Package x new state: disabled-user`，原只认 "success" 导致全报 FAIL。

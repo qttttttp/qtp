@@ -559,6 +559,8 @@ public final class Debloater {
         boolean force = flag(m, "force");
         boolean dry = flag(m, "dry");
         boolean guard = !m.containsKey("guard") || flag(m, "guard");
+        // ★ RECOMMENDED_LIST：卸载前也要刷新推荐集合（不靠 candidates 才赋值）
+        recommendedForDevice = DebloatRecommended.forDevice();
 
         StringBuilder sb = new StringBuilder();
         sb.append(dry ? "== 演算模式（未执行） ==\n" : "== 开始卸载 ==\n");
@@ -575,7 +577,9 @@ public final class Debloater {
                 skipped.add(pkg + "  [硬保护，拒绝]");
                 continue;
             }
-            if (!force && DebloatWhitelist.isWhitelisted(pkg, sel)) {
+            // ★ RECOMMENDED_LIST：机型实测可卸清单豁免族白名单（PROTECT 已在上面拦掉）
+            boolean recommendExempt = recommendedForDevice.contains(pkg);
+            if (!force && !recommendExempt && DebloatWhitelist.isWhitelisted(pkg, sel)) {
                 skipped.add(pkg + "  [白名单，需 force=1]");
                 continue;
             }
@@ -588,7 +592,9 @@ public final class Debloater {
             }
             String r = sh(cmd, 25000);
             String rr = r == null ? "" : r.trim();
-            boolean ok = rr.toLowerCase(Locale.US).contains("success");
+            String rl = rr.toLowerCase(Locale.US);
+            // pm disable-user 成功输出为 "Package xxx new state: disabled-user"，不含 success
+            boolean ok = rl.contains("success") || rl.contains("new state: disabled");
             if (ok) {
                 okCnt++;
                 done.add(pkg);
