@@ -180,6 +180,21 @@ public final class CommandDispatcher {
                 if ("restore".equalsIgnoreCase(a3)) return ChargeBoot.restore();
                 return "OK(" + ChargeBoot.status() + ")";
             }
+            if ("拔电关机".equals(name)) {
+                String a3 = arg == null ? "" : arg.trim();
+                if (a3.startsWith("on=")) {
+                    boolean on = "1".equals(a3.substring(3).trim());
+                    ChargeTimer.setEnabled(ctx, on);
+                    return "OK(拔电关机=" + (on ? "开" : "关") + " " + ChargeTimer.status() + ")";
+                }
+                if ("cancel".equalsIgnoreCase(a3)) {
+                    ChargeTimer.cancelCountdown();
+                    return "OK(已取消关机倒计时)";
+                }
+                return "OK(拔电关机=" + (ChargeTimer.enabled(ctx) ? "开" : "关")
+                        + " 状态:" + ChargeTimer.status()
+                        + " 当前充电:" + (ChargeTimer.charging() ? "是" : "否") + ")";
+            }
             if ("开机脚本".equals(name)) return bootSh(arg);
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {

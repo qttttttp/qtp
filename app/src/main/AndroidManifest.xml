@@ -121,5 +121,14 @@
                 <action android:name="com.htserver.STOP" />
             </intent-filter>
         </receiver>
+
+        <!-- 拔电关机取消：仅本应用广播 -->
+        <receiver
+            android:name=".ChargeCancelReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.htserver.CHARGE_CANCEL" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

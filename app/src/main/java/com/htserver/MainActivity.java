@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
     private Button channelBtn;
     private Button dlnaBtn;
     private Button chargeBtn;
+    private Button chargeOffBtn;
     private final Handler handler = new Handler();
 
     /** 本次进程是否已经自动弹过截屏授权框：避免每次回到界面都弹一次骚扰。 */
@@ -255,6 +256,17 @@ public class MainActivity extends Activity {
         });
         dlnaRow.addView(chargeBtn, cell());
         dlnaRow.addView(chargeRestoreBtn, cell());
+        // 拔电延时关机：插电时监测，拔电 5 分钟后提示关机（可取消）
+        chargeOffBtn = mkBtn();
+        chargeOffBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean on = ChargeTimer.enabled(MainActivity.this);
+                ChargeTimer.setEnabled(MainActivity.this, !on);
+                refresh();
+                toast(!on ? "拔电关机已开" : "拔电关机已关");
+            }
+        });
+        dlnaRow.addView(chargeOffBtn, cell());
         root.addView(dlnaRow, rowFull());
 
         // 3) 端口：命令 / 图片 / 保存（三等分）
@@ -724,6 +736,9 @@ public class MainActivity extends Activity {
         if (chargeBtn != null) {
             ChargeBoot.reloadAsync();
             chargeBtn.setText("插电开机 " + (ChargeBoot.cachedOn() ? "✓" : "✗"));
+        }
+        if (chargeOffBtn != null) {
+            chargeOffBtn.setText("拔电关机 " + (ChargeTimer.enabled(this) ? "✓" : "✗"));
         }
 
         // 只在内容变化时 setText：每秒全量重设 300 行会白耗主线程，也会把用户滚动位置顶回顶部

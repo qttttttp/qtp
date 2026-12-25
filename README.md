@@ -1487,3 +1487,13 @@ WiFi 断开 → 自动停掉端口，不再白听。
 2. `DmServer.pushToPlayer()` 里 `wakeScreenIfOff(...)` 是异步线程，紧跟着 `ExternalIme.play(uri)`
    会跟它抢前台；而且 `WakeActivity` 要 1.2 秒后才 `finish()`。
    修复：`wakeScreenIfOff(why, sync=true)` 同步跑，并等 1.5 秒（等透明 Activity 退场）再启动播放器。
+
+## 拔电延时关机（v15 新增）
+
+插电时监测充电状态：检测到拔电后等 5 分钟，弹出「拔电关机提醒」通知（60 秒内可取消），未取消则执行 `reboot -p` 关机。
+
+- 开关：界面底部「拔电关机 ✓/✗」按钮；命令 `~拔电关机~`、`~拔电关机~ on=1|on=0`、`~拔电关机~ cancel`
+- 重新插电会自动取消倒计时；取消后继续监测（不会一次性）
+- 充电判断：`/sys/class/power_supply/*/status` 任一含 Charging
+- 关机需 root
+- 新类：ChargeTimer.java、ChargeCancelReceiver.java（Manifest 已注册 CHARGE_CANCEL 广播）

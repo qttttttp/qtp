@@ -81,6 +81,15 @@ public class HtService extends Service {
             // 发现有 IP 后再起。
             inited = true;
             acquireLocks();
+            // 拔电延时关机：开关打开时启动监测（后台线程，不卡初始化）
+            try {
+                if (ChargeTimer.enabled(this)) {
+                    ChargeTimer.start(this);
+                    L.i("已恢复拔电关机监测（开关=开）");
+                }
+            } catch (Throwable t) {
+                L.w("启动拔电关机监测失败: " + t);
+            }
             if (LanNet.hasIp()) {
                 startServers();
             } else {

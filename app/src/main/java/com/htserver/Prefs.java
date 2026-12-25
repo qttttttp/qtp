@@ -37,6 +37,8 @@ public final class Prefs {
     private static final String BOOT_SH_DIR = "boot_sh_dir";
     private static final String BOOT_SH_LIST = "boot_sh_list";
     private static final String BOOT_SH_ENABLE = "boot_sh_enable";
+    // 拔电延时关机：插电时监测，拔电 5 分钟后提示并关机，可取消。
+    private static final String CHARGE_SHUTDOWN = "charge_shutdown";
 
     private Prefs() {}
 
@@ -133,6 +135,9 @@ public final class Prefs {
     /** 开机自启脚本：总开关（默认关）。 */
     public static boolean bootShEnabled(Context c) { return p(c).getBoolean(BOOT_SH_ENABLE, false); }
     public static void setBootShEnabled(Context c, boolean v) { p(c).edit().putBoolean(BOOT_SH_ENABLE, v).commit(); }
+    /** 拔电延时关机开关。 */
+    public static boolean chargeShutdown(Context c) { return p(c).getBoolean(CHARGE_SHUTDOWN, false); }
+    public static void setChargeShutdown(Context c, boolean v) { p(c).edit().putBoolean(CHARGE_SHUTDOWN, v).commit(); }
     /** 开机自启脚本目录（相对文件仓库根；空=仓库根）。 */
     public static String bootShDir(Context c) { return p(c).getString(BOOT_SH_DIR, ""); }
     public static void setBootShDir(Context c, String v) { p(c).edit().putString(BOOT_SH_DIR, v == null ? "" : v).commit(); }
