@@ -350,10 +350,10 @@ public final class FileManager {
         //   等于无 root 设备点「运行」永远失败。
         //   无 root：在脚本所在目录直接 sh <脚本>（Android 4.4 的 sdcard 无 SELinux 域限制，可读）；
         //   有 root：保留原做法（搬到 /data/local/tmp 避开 fuse noexec）。
-        boolean hasRoot;
-        try { hasRoot = Shell.hasRoot(); } catch (Throwable t) { hasRoot = false; }
+        boolean rootAvail;
+        try { rootAvail = Shell.hasRoot(); } catch (Throwable t) { rootAvail = false; }
         String cmd;
-        if (hasRoot) {
+        if (rootAvail) {
             cmd = "cp " + shQuote(path) + " " + shQuote(tmp) + " 2>&1"
                     + " && chmod 0755 " + shQuote(tmp) + " 2>&1"
                     + " && cd " + shQuote("/data/local/tmp") + " 2>&1"
