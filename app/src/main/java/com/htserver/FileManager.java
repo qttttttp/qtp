@@ -1,5 +1,9 @@
 package com.htserver;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -402,9 +406,48 @@ public final class FileManager {
             L.i("apk 静默安装成功 " + rel + ": " + out.trim());
             return "OK(apk 已安装：" + rel + (out.trim().isEmpty() ? "" : " · " + out.trim()) + ")";
         }
-        L.w("root 安装不可用，回退系统安装界面: " + out);
-        // 无 root：系统安装界面（需 REQUEST_INSTALL_PACKAGES + FileProvider）
-        // 用 Builder 逐段编码路径，保留 '/' 分隔符，ApkProvider 再按完整相对路径 resolve（支持子目录）
+        L.w("后台静默安装不可用（" + brief(out) + "），转系统安装界面: " + rel);
+        return openSystemInstaller(f, rel, out);
+    }
+
+    /** 把 pm install 的输出压成一句话（不把整段日志塞给客户端）。 */
+    private static String brief(String s) {
+        if (s == null) return "";
+        String t = s.trim().replace('\r', ' ').replace('\n', ' ');
+        if (t.length() > 120) t = t.substring(0, 120) + "…";
+        return t;
+    }
+
+    /**
+     * 后台静默安装失败后的统一回退：拉起系统安装界面。
+     *
+     * 三条路按顺序走，任何一步成功即返回：
+     *   1) Android 8+ 未授「安装未知应用」→ 直接跳到本应用的授权页，授权后重新上传即可自动安装；
+     *   2) 有权限 → 用 content:// Uri 拉起系统安装器（优先用前台 MainActivity 的 context，
+     *      避开 Android 10+ 的后台启动限制；同时给常见安装器包授权，防止个别 ROM 读不到 Uri）；
+     *   3) startActivity 被静默拦截或抛异常 → 发一条可点的通知（PendingIntent），点通知照样进安装界面。
+     */
+    private String openSystemInstaller(File f, String rel, String why) {
+        String reason = brief(why);
+        // 1) 未授权「安装未知应用」
+        if (Build.VERSION.SDK_INT >= 26) {
+            boolean allow = false;
+            try { allow = ctx.getPackageManager().canRequestPackageInstalls(); } catch (Throwable ignored) {}
+            if (!allow) {
+                try {
+                    Intent s = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                    s.setData(Uri.parse("package:" + ctx.getPackageName()));
+                    s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    launchIntent(s);
+                    L.w("未授「安装未知应用」，已跳授权页");
+                    return "ERR: 后台安装失败（" + reason + "）；缺少「安装未知应用」权限，已打开授权页，授权后重新上传即可。";
+                } catch (Throwable t) {
+                    L.w("跳转「安装未知应用」授权页失败: " + t);
+                }
+            }
+        }
+        // 2) content:// Uri + 系统安装器
+        Intent i;
         try {
             String relPath = relative(root(), f);
             Uri uri = new Uri.Builder()
@@ -412,16 +455,85 @@ public final class FileManager {
                     .authority(AUTHORITY)
                     .encodedPath("/" + Uri.encode(relPath, "/"))
                     .build();
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            grantInstallerUri(uri);
+            i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(uri, "application/vnd.android.package-archive");
-            ctx.startActivity(i);
-            return "OK(已弹出系统安装界面，请在电视上点安装：" + rel + ")";
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         } catch (Throwable t) {
-            L.e("弹安装界面失败: " + t);
-            return "ERR: 安装失败（无 root 且无法弹安装界面）" + t;
+            L.e("构造系统安装 Intent 失败: " + t);
+            return "ERR: 后台安装失败（" + reason + "），且无法构造系统安装界面：" + t;
+        }
+        boolean launched = false;
+        try {
+            launched = launchIntent(i);
+        } catch (Throwable t) {
+            L.w("startActivity 系统安装器异常: " + t);
+        }
+        if (launched) {
+            L.i("已拉起系统安装界面: " + rel);
+            return "OK(后台安装失败（" + reason + "），已弹出系统安装界面，请在设备上点安装：" + rel + ")";
+        }
+        // 3) 通知兜底
+        try {
+            postInstallNotification(i, f.getName());
+            L.i("系统安装界面被拦，已发安装通知");
+            return "OK(后台安装失败（" + reason + "），系统安装界面被系统拦截，已发通知，请点通知安装：" + rel + ")";
+        } catch (Throwable t) {
+            L.e("发安装通知也失败: " + t);
+            return "ERR: 后台安装失败（" + reason + "），系统安装界面与通知都弹不出来：" + t;
         }
     }
+
+    /** 优先用前台 Activity 的 context 启动（避免后台启动限制），否则用服务 context。 */
+    private boolean launchIntent(Intent i) {
+        try {
+            MainActivity a = MainActivity.instance;
+            if (a != null && !a.isFinishing()) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                a.startActivity(i);
+                return true;
+            }
+        } catch (Throwable t) { L.w("前台 Activity 启动失败，退回服务 context: " + t); }
+        ctx.startActivity(i);
+        return true;
+    }
+
+    /** 给常见系统安装器包的 Uri 读授权（FLAG 之外显式 grant，部分 ROM 需要）。 */
+    private void grantInstallerUri(Uri uri) {
+        String[] pkgs = {"com.huawei.packageinstaller", "com.android.packageinstaller",
+                "com.google.android.packageinstaller", "com.miui.packageinstaller",
+                "com.samsung.android.packageinstaller"};
+        for (String p : pkgs) {
+            try { ctx.grantUriPermission(p, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 安装界面被拦时的通知兜底：点通知直接进安装界面。 */
+    private void postInstallNotification(Intent target, String name) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(ctx, INSTALL_NOTIF_CODE, target, flags);
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel("htinstall", "apk 安装",
+                    NotificationManager.IMPORTANCE_HIGH);
+            nm.createNotificationChannel(ch);
+            b = new Notification.Builder(ctx, "htinstall");
+        } else {
+            b = new Notification.Builder(ctx);
+        }
+        b.setSmallIcon(android.R.drawable.stat_sys_download_done)
+         .setContentTitle("点此安装 " + (name == null ? "apk" : name))
+         .setContentText("后台安装失败，点通知进入系统安装界面")
+         .setContentIntent(pi)
+         .setAutoCancel(true);
+        nm.notify(INSTALL_NOTIF_CODE, b.build());
+    }
+
+    private static final int INSTALL_NOTIF_CODE = 0x48540002;
 
     /**
      * POSIX 单引号转义，含空格/中文/单引号的路径都能安全传给 sh。
