@@ -390,6 +390,11 @@ public final class FileManager {
         File f = resolve(rel);
         if (f == null || !f.isFile()) return "ERR: apk 文件不存在";
         String path = f.getAbsolutePath();
+        // 无 root 时不要白跑 cp+pm install（必然 Permission denied 且多耗几秒），直接走系统安装界面
+        if (!Shell.hasRoot()) {
+            L.i("无 root，直接走系统安装界面: " + rel);
+            return openSystemInstaller(f, rel, "no root");
+        }
         // root：静默安装（先搬进 /data/local/tmp 再装，绕开 fuse 的 SELinux 读限制）
         String tmp = "/data/local/tmp/htinst_" + System.currentTimeMillis() + ".apk";
         String out = Shell.exec(
@@ -446,28 +451,39 @@ public final class FileManager {
                 }
             }
         }
-        // 2) content:// Uri + 系统安装器
+        // 2) 构造 Uri 并拉系统安装器
+        //    SDK < 24 (Android 6 及下): 用 file:// —— 老 ROM 的安装器不认 content://，会报
+        //      ActivityNotFoundException (API19 实测：No Activity found to handle content://...apk)
+        //    SDK >= 24: 必须 content:// + FileProvider（否则 FileUriExposedException）
         Intent i;
         try {
-            String relPath = relative(root(), f);
-            Uri uri = new Uri.Builder()
-                    .scheme("content")
-                    .authority(AUTHORITY)
-                    .encodedPath("/" + Uri.encode(relPath, "/"))
-                    .build();
-            grantInstallerUri(uri);
-            i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(uri, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION
+            Intent probe = new Intent(Intent.ACTION_VIEW);
+            Uri uri;
+            if (Build.VERSION.SDK_INT < 24) {
+                uri = Uri.fromFile(f);
+            } else {
+                String relPath = relative(root(), f);
+                uri = new Uri.Builder()
+                        .scheme("content")
+                        .authority(AUTHORITY)
+                        .encodedPath("/" + Uri.encode(relPath, "/"))
+                        .build();
+                grantInstallerUri(uri);
+            }
+            probe.setDataAndType(uri, "application/vnd.android.package-archive");
+            probe.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            i = probe;
         } catch (Throwable t) {
             L.e("构造系统安装 Intent 失败: " + t);
             return "ERR: 后台安装失败（" + reason + "），且无法构造系统安装界面：" + t;
         }
         boolean launched = false;
+        String launchErr = null;
         try {
             launched = launchIntent(i);
         } catch (Throwable t) {
+            launchErr = String.valueOf(t);
             L.w("startActivity 系统安装器异常: " + t);
         }
         if (launched) {
@@ -478,7 +494,9 @@ public final class FileManager {
         try {
             postInstallNotification(i, f.getName());
             L.i("系统安装界面被拦，已发安装通知");
-            return "OK(后台安装失败（" + reason + "），系统安装界面被系统拦截，已发通知，请点通知安装：" + rel + ")";
+            String extra = (launchErr != null) ? ("；系统返回：" + launchErr) : "";
+            return "OK(后台安装失败（" + reason + "），系统安装界面未打开" + extra
+                    + "，已发通知，请点通知安装：" + rel + ")";
         } catch (Throwable t) {
             L.e("发安装通知也失败: " + t);
             return "ERR: 后台安装失败（" + reason + "），系统安装界面与通知都弹不出来：" + t;
