@@ -345,12 +345,25 @@ public final class FileManager {
         if (f == null || !f.isFile()) return "ERR: 脚本文件不存在 " + rel;
         String path = f.getAbsolutePath();
         String tmp = "/data/local/tmp/htrun_" + System.currentTimeMillis() + ".sh";
-        // 先 chmod 兜底（有 root 时切换属主也能跑），再 sh 执行；脚本内允许自行调用 su
-        String cmd = "cp " + shQuote(path) + " " + shQuote(tmp) + " 2>&1"
-                + " && chmod 0755 " + shQuote(tmp) + " 2>&1"
-                + " && cd " + shQuote("/data/local/tmp") + " 2>&1"
-                + " && sh " + shQuote(tmp) + " 2>&1"
-                + "; rm -f " + shQuote(tmp);
+        // FIX_RUNSH: 旧代码无条件先 cp 到 /data/local/tmp 再 sh。
+        //   无 root 的 App 普通 sh 域写不了 /data/local/tmp（API19 设备实测 cp: Permission denied），
+        //   等于无 root 设备点「运行」永远失败。
+        //   无 root：在脚本所在目录直接 sh <脚本>（Android 4.4 的 sdcard 无 SELinux 域限制，可读）；
+        //   有 root：保留原做法（搬到 /data/local/tmp 避开 fuse noexec）。
+        boolean hasRoot;
+        try { hasRoot = Shell.hasRoot(); } catch (Throwable t) { hasRoot = false; }
+        String cmd;
+        if (hasRoot) {
+            cmd = "cp " + shQuote(path) + " " + shQuote(tmp) + " 2>&1"
+                    + " && chmod 0755 " + shQuote(tmp) + " 2>&1"
+                    + " && cd " + shQuote("/data/local/tmp") + " 2>&1"
+                    + " && sh " + shQuote(tmp) + " 2>&1"
+                    + "; rm -f " + shQuote(tmp);
+        } else {
+            File par = f.getParentFile();
+            cmd = "cd " + shQuote(par == null ? "/sdcard" : par.getAbsolutePath()) + " 2>&1"
+                    + " && sh " + shQuote(path) + " 2>&1";
+        }
         L.i("执行上传脚本 " + rel + " -> " + tmp);
         String out = Shell.exec(cmd, 180000);
         if (out == null) out = "";
