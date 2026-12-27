@@ -793,7 +793,8 @@ public class MainActivity extends Activity {
                 "通知使用权（用会话控制 OK影视 播放）",
                 "无障碍设置",
                 "修改系统设置（全局亮度 ~亮度~sys）",
-                "开机自启脚本 (sh)"
+                "开机自启脚本 (sh)",
+                "设置成系统默认桌面（ht 桌面）"
         };
         new AlertDialog.Builder(this)
                 .setTitle("权限设置")
@@ -805,7 +806,8 @@ public class MainActivity extends Activity {
                         else if (which == 3) openNotificationAccess();
                         else if (which == 4) openAccessibility();
                         else if (which == 5) openWriteSettings();
-                        else showBootShDialog();
+                        else if (which == 6) showBootShDialog();
+                        else openHomeSettings();
                     }
                 })
                 .show();
@@ -1124,5 +1126,24 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
         p.setMargins(ml, mt, mr, mb);
         return p;
+    }
+
+    /** 设置成系统桌面：打开「主屏幕」选择页，并把本应用的 ht 桌面设为默认 HOME。 */
+    private void openHomeSettings() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_HOME_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            toast("请选择「ht 服务端」作为默认主屏幕");
+        } catch (Throwable t) {
+            // 低版本没有 ACTION_HOME_SETTINGS：用选择器直接弹 Home 候选
+            try {
+                Intent pick = new Intent(Intent.ACTION_MAIN);
+                pick.addCategory(Intent.CATEGORY_HOME);
+                startActivity(Intent.createChooser(pick, "选择默认主屏幕"));
+            } catch (Throwable t2) {
+                toast("无法打开桌面设置");
+            }
+        }
     }
 }
