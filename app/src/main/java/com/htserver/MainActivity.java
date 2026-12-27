@@ -363,6 +363,28 @@ public class MainActivity extends Activity {
         bottom.addView(clearLogBtn, cell());
         root.addView(bottom, rowFull());
 
+        // 5.1) 桌面：启动桌面模式（不需设为默认桌面）+ 设为系统默认桌面
+        LinearLayout deskRow = row();
+        Button deskModeBtn = mkBtn();
+        deskModeBtn.setText("启动桌面模式");
+        deskModeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(MainActivity.this, LauncherActivity.class));
+                } catch (Throwable t) {
+                    toast("无法启动桌面模式：" + t);
+                }
+            }
+        });
+        Button setHomeBtn = mkBtn();
+        setHomeBtn.setText("设置成系统桌面");
+        setHomeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openHomeSettings(); }
+        });
+        deskRow.addView(deskModeBtn, cell());
+        deskRow.addView(setHomeBtn, cell());
+        root.addView(deskRow, rowFull());
+
         // 6) 日志区（占满剩余高度）
         log = new TextView(this);
         log.setTextSize(11);
