@@ -1,6 +1,7 @@
 package com.htserver;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.view.KeyEvent;
@@ -194,6 +195,9 @@ public final class CommandDispatcher {
                 return "OK(拔电关机=" + (ChargeTimer.enabled(ctx) ? "开" : "关")
                         + " 状态:" + ChargeTimer.status()
                         + " 当前充电:" + (ChargeTimer.charging() ? "是" : "否") + ")";
+            }
+            if ("设置桌面背景".equals(name)) {
+                return setWallpaper(arg == null ? "" : arg.trim());
             }
             if ("开机脚本".equals(name)) return bootSh(arg);
             return "ERR: 未知命令 " + name;
@@ -906,5 +910,37 @@ public final class CommandDispatcher {
             return "ERR: " + t;
         }
         return t.length() == 0 ? "OK" : ("OK " + t);
+    }
+
+    /** 设置桌面背景：把文件仓库中的图片复制到应用私有目录（htwallpaper.jpg），通知桌面刷新。 */
+    private String setWallpaper(String rel) {
+        try {
+            if (rel == null || rel.length() == 0) {
+                java.io.File cur = new java.io.File(ctx.getFilesDir(), "htwallpaper.jpg");
+                if (cur.exists()) return "OK 当前背景=" + Prefs.wallpaper(ctx);
+                return "ERR 未设置背景（用法 ~设置桌面背景~<文件仓库内图片路径>）";
+            }
+            java.io.File src = fileManager.resolve(rel);
+            if (src == null || !src.isFile()) return "ERR 找不到文件: " + rel;
+            String low = rel.toLowerCase();
+            if (!(low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png") || low.endsWith(".webp")))
+                return "ERR 不是图片文件（仅支持 jpg/png/webp）: " + rel;
+            java.io.File dst = new java.io.File(ctx.getFilesDir(), "htwallpaper.jpg");
+            java.io.FileInputStream in = new java.io.FileInputStream(src);
+            java.io.FileOutputStream out = new java.io.FileOutputStream(dst);
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close(); out.flush(); out.close();
+            Prefs.setWallpaper(ctx, rel);
+            // 广播通知桌面刷新背景（仅本应用接收，无需权限）
+            try {
+                ctx.sendBroadcast(new Intent("com.htserver.WALLPAPER_CHANGED"));
+            } catch (Throwable ignored) {}
+            L.i("桌面背景已设置: " + rel);
+            return "OK 桌面背景已设置: " + rel;
+        } catch (Throwable t) {
+            return "ERR 设置背景失败 " + t;
+        }
     }
 }

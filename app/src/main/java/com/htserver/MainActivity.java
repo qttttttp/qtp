@@ -279,33 +279,25 @@ public class MainActivity extends Activity {
         cmdPortEt.setGravity(Gravity.CENTER);
         cmdPortEt.setTextSize(13);
         cmdPortEt.setText(String.valueOf(Prefs.cmdPort(this)));
-        imgPortEt = new EditText(this);
-        imgPortEt.setInputType(InputType.TYPE_CLASS_NUMBER);
-        imgPortEt.setHint("图片端口");
-        imgPortEt.setGravity(Gravity.CENTER);
-        imgPortEt.setTextSize(13);
-        imgPortEt.setText(String.valueOf(Prefs.imgPort(this)));
+        // 图片端口已并入命令端口（单端口化），不再单独输入
         Button save = mkBtn();
         save.setText("保存端口");
         save.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 try {
                     int cp = Integer.parseInt(cmdPortEt.getText().toString().trim());
-                    int ip = Integer.parseInt(imgPortEt.getText().toString().trim());
-                    if (cp < 1 || cp > 65535 || ip < 1 || ip > 65535) throw new NumberFormatException();
-                    Prefs.setPorts(MainActivity.this, cp, ip);
+                    if (cp < 1 || cp > 65535) throw new NumberFormatException();
+                    Prefs.setPorts(MainActivity.this, cp, cp);
                     if (HtService.instance != null) HtService.instance.restartServers();
                     else HtService.start(MainActivity.this);
-                    toast(cp == ip
-                            ? "已保存：单端口模式，命令与图片共用 " + cp
-                            : "端口已保存（命令 " + cp + " / 图片 " + ip + "）");
+                    toast("端口已保存：命令与图片共用 " + cp);
                 } catch (Exception e) {
                     toast("端口号无效（1-65535）");
                 }
             }
         });
         ports.addView(cmdPortEt, cell());
-        ports.addView(imgPortEt, cell());
+
         ports.addView(save, cell());
         root.addView(ports, rowFull());
 

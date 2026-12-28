@@ -6,15 +6,21 @@ import android.content.ComponentName;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -26,14 +32,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.List;
 
-/** ht 桌面（参考 OneTV 首页）：无顶栏标题，顶部为可折叠时钟架 + 可滚动的应用大图标网格；底部上滑弹出应用抽屉。 */
+/** ht 桌面（参考 OneTV 首页）：无可折叠时钟架，右上角圆形控制按钮；主体为可滚动的大图标网格；上滑弹出应用抽屉。 */
 public class LauncherActivity extends Activity {
 
     static class Tile {
@@ -49,20 +53,20 @@ public class LauncherActivity extends Activity {
     FrameLayout root;
     ScrollView scroll;
     LinearLayout grid;
-    LinearLayout header;
-    LinearLayout drawer;      // 上滑出来的应用抽屉
+    LinearLayout drawer;
     ScrollView drawerScroll;
-    TextView clockTv, dateTv;
-    boolean autoDone = false;
     int cols = 4;
     int tileH, tileGap;
-    int collapsePx;
-    float touchDownY;
-    boolean dragging;
-    float lastVel;
-    long lastMoveAt;
-    int lastY;
     int panelH;
+    float downY;
+    boolean dragging;
+    boolean autoDone = false;
+    final android.content.BroadcastReceiver wpReceiver = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context c, android.content.Intent i) {
+            applyWallpaper();
+        }
+    };
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
@@ -73,13 +77,19 @@ public class LauncherActivity extends Activity {
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
         tileH = dp(150);
         tileGap = dp(14);
-        collapsePx = dp(320);
         try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) {}
+        try {
+            android.content.IntentFilter f = new android.content.IntentFilter("com.htserver.WALLPAPER_CHANGED");
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(wpReceiver, f, android.content.Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(wpReceiver, f);
+            }
+        } catch (Throwable ignored) {}
         loadTiles();
         buildUi();
         enterImmersive();
         ui.postDelayed(autoRunRunnable, 800L);
-        ui.post(clockRunnable);
     }
 
     private void enterImmersive() {
@@ -107,10 +117,7 @@ public class LauncherActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        enterImmersive();
-    }
+    protected void onResume() { super.onResume(); enterImmersive(); }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
@@ -120,28 +127,14 @@ public class LauncherActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        try { unregisterReceiver(wpReceiver); } catch (Throwable ignored) {}
         ui.removeCallbacks(autoRunRunnable);
-        ui.removeCallbacks(clockRunnable);
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
         if (drawer != null && drawer.getVisibility() == View.VISIBLE) { closeDrawer(); return; }
-        // 默认桌面：不退出
-    }
-
-    final Runnable clockRunnable = new Runnable() {
-        public void run() {
-            updateClock();
-            ui.postDelayed(this, 30000L);
-        }
-    };
-
-    void updateClock() {
-        Date now = new Date();
-        if (clockTv != null) clockTv.setText(new SimpleDateFormat("HH:mm").format(now));
-        if (dateTv != null) dateTv.setText(new SimpleDateFormat("M月d日 EEEE").format(now));
     }
 
     final Runnable autoRunRunnable = new Runnable() {
@@ -163,76 +156,55 @@ public class LauncherActivity extends Activity {
     // ------------------------------------------------------------ UI
 
     void buildUi() {
-        root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF0B1220);
-
-        scroll = new ScrollView(this) {
+        root = new FrameLayout(this) {
             @Override
-            protected void onScrollChanged(int l, int t, int oldl, int oldt) {
-                super.onScrollChanged(l, t, oldl, oldt);
-                applyShelf(t);
+            protected void onDraw(android.graphics.Canvas canvas) {
+                android.graphics.drawable.Drawable bg = getBackground();
+                if (bg != null) bg.draw(canvas);
+                else { canvas.drawColor(0xFF0B1220); }
+                super.onDraw(canvas);
             }
         };
+        root.setBackgroundColor(0xFF0B1220);
+        applyWallpaper();
+
+        scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
 
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(28), 0, dp(28), dp(30));
-
-        // 顶部时钟架（随下滑折叠）
-        header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setGravity(Gravity.CENTER);
-        header.setPadding(0, dp(36), 0, dp(18));
-
-        clockTv = new TextView(this);
-        clockTv.setTextColor(0xFFFFFFFF);
-        clockTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 68);
-        clockTv.setGravity(Gravity.CENTER);
-        clockTv.setShadowLayer(8f, 0f, 3f, 0xAA000000);
-
-        dateTv = new TextView(this);
-        dateTv.setTextColor(0xFFB6C2D4);
-        dateTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        dateTv.setGravity(Gravity.CENTER);
-        dateTv.setPadding(0, dp(4), 0, 0);
-
-        LinearLayout headButtons = new LinearLayout(this);
-        headButtons.setOrientation(LinearLayout.HORIZONTAL);
-        headButtons.setGravity(Gravity.CENTER);
-        headButtons.setPadding(0, dp(12), 0, 0);
-        Button serverBtn = smallBtn("ht-server");
-        serverBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                startActivity(new Intent(LauncherActivity.this, PanelActivity.class));
-            }
-        });
-        Button appsBtn = smallBtn("应用");
-        appsBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { openDrawer(); }
-        });
-        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
-        sbp.leftMargin = dp(6); sbp.rightMargin = dp(6);
-        headButtons.addView(serverBtn, sbp);
-        headButtons.addView(appsBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
-
-        header.addView(clockTv);
-        header.addView(dateTv);
-        header.addView(headButtons);
-        content.addView(header, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
         grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
-        content.addView(grid, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        grid.setPadding(dp(28), dp(30), dp(28), dp(30));
+        scroll.addView(grid, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
-        scroll.addView(content);
-        root.addView(scroll, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        root.addView(scroll, slp);
 
-        // 上滑应用抽屉（从底部升起）
+        // 右上角圆形控制按钮（参考 OneTV controlButton）
+        Button ctrl = new Button(this);
+        ctrl.setText("≡");
+        ctrl.setTextColor(0xFFFFFFFF);
+        ctrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        ctrl.setAllCaps(false);
+        ctrl.setPadding(0, 0, 0, 0);
+        ctrl.setFocusable(true);
+        ctrl.setFocusableInTouchMode(true);
+        GradientDrawable cbg = new GradientDrawable();
+        cbg.setShape(GradientDrawable.OVAL);
+        cbg.setColor(0xFF1F2937);
+        ctrl.setBackground(cbg);
+        ctrl.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showControlMenu(); }
+        });
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(60), dp(60));
+        clp.gravity = Gravity.TOP | Gravity.END;
+        clp.topMargin = dp(14);
+        clp.rightMargin = dp(18);
+        root.addView(ctrl, clp);
+
+        // 上滑应用抽屉
         panelH = getResources().getDisplayMetrics().heightPixels * 3 / 4;
         drawer = new LinearLayout(this);
         drawer.setOrientation(LinearLayout.VERTICAL);
@@ -247,12 +219,12 @@ public class LauncherActivity extends Activity {
         dTitle.setTextColor(0xFFFFFFFF);
         dTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         dTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button dClose = smallBtn("关闭");
-        dClose.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { closeDrawer(); } });
         Button dServer = smallBtn("ht-server");
         dServer.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { startActivity(new Intent(LauncherActivity.this, PanelActivity.class)); }
         });
+        Button dClose = smallBtn("关闭");
+        dClose.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { closeDrawer(); } });
         LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
         dbp.leftMargin = dp(8);
         dHead.addView(dTitle);
@@ -270,44 +242,28 @@ public class LauncherActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, panelH);
         dlp.gravity = Gravity.BOTTOM;
         root.addView(drawer, dlp);
-        drawer.setTranslationY(panelH);
         drawer.setVisibility(View.GONE);
-
-        // 上滑手势：整屏监听，向上拉超过阈值就开抽屉
-        root.setOnTouchListener(new View.OnTouchListener() {
-            public boolean onTouch(View v, MotionEvent e) {
-                int a = e.getActionMasked();
-                if (a == MotionEvent.ACTION_DOWN) {
-                    touchDownY = e.getY();
-                    dragging = false;
-                    lastY = (int) e.getY();
-                    lastMoveAt = e.getEventTime();
-                    lastVel = 0f;
-                } else if (a == MotionEvent.ACTION_MOVE) {
-                    int y = (int) e.getY();
-                    long t = e.getEventTime();
-                    long dt = t - lastMoveAt;
-                    if (dt > 0) lastVel = (lastY - y) / (float) dt * 1000f;
-                    lastY = y; lastMoveAt = t;
-                    if (touchDownY - e.getY() > dp(90)) dragging = true;
-                } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                    if (dragging && touchDownY - e.getY() > dp(120)) openDrawer();
-                    dragging = false;
-                }
-                return false;
-            }
-        });
 
         setContentView(root);
         renderTiles();
-        updateClock();
     }
 
-    void applyShelf(int scrollY) {
-        float frac = Math.min(1f, Math.max(0f, scrollY / (float) collapsePx));
-        float alpha = Math.min(1f, Math.max(0f, 1f - 1.6f * frac));
-        header.setAlpha(alpha);
-        header.setTranslationY(-scrollY * 0.45f);
+    /** 整屏事件拦截：上滑超过阈值（含底部向上滑）就拉起应用抽屉（OneTV 下拉/上滑抽屉交互）。 */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        int a = e.getActionMasked();
+        if (a == MotionEvent.ACTION_DOWN) {
+            downY = e.getY();
+            dragging = false;
+        } else if (a == MotionEvent.ACTION_MOVE) {
+            if (drawer != null && drawer.getVisibility() != View.VISIBLE) {
+                if (downY - e.getY() > dp(80)) dragging = true;
+            }
+        } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            if (dragging && downY - e.getY() > dp(110)) openDrawer();
+            dragging = false;
+        }
+        return super.dispatchTouchEvent(e);
     }
 
     void renderTiles() {
@@ -316,16 +272,14 @@ public class LauncherActivity extends Activity {
         for (int i = 0; i < tiles.size(); i++) {
             final int idx = i;
             Tile t = tiles.get(i);
-            Button b = tileBtn(t.name == null ? "" : t.name, false, 22);
-            b.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { launchTile(idx); }
-            });
+            Button b = tileBtn(t);
+            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { launchTile(idx); } });
             b.setOnLongClickListener(new View.OnLongClickListener() {
                 public boolean onLongClick(View v) { tileMenu(idx); return true; }
             });
             all.add(b);
         }
-        Button add = tileBtn("＋", true, 30);
+        Button add = plainTileBtn("＋", true, 30);
         add.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { pickAppFor(-1); }
         });
@@ -346,17 +300,28 @@ public class LauncherActivity extends Activity {
                 cp.leftMargin = c == 0 ? 0 : tileGap / 2;
                 cp.rightMargin = c == cols - 1 ? 0 : tileGap / 2;
                 if (k < n) row.addView(all.get(k), cp);
-                else {
-                    View sp = new View(this);
-                    row.addView(sp, cp);
-                }
+                else row.addView(new View(this), cp);
             }
             grid.addView(row);
         }
         if (n > 0) all.get(0).requestFocus();
     }
 
-    Button tileBtn(String label, boolean accent, int sp2) {
+    Button tileBtn(Tile t) {
+        Button b = plainTileBtn(t.name == null ? "" : t.name, false, 20);
+        if (t.pkg != null && t.pkg.length() > 0) {
+            try {
+                Drawable d = getPackageManager().getApplicationIcon(t.pkg);
+                int sz = dp(64);
+                d.setBounds(0, 0, sz, sz);
+                b.setCompoundDrawables(null, d, null, null);
+                b.setCompoundDrawablePadding(dp(10));
+            } catch (Throwable ignored) {}
+        }
+        return b;
+    }
+
+    Button plainTileBtn(String label, boolean accent, int sp2) {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(0xFFFFFFFF);
@@ -365,6 +330,7 @@ public class LauncherActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setSingleLine(false);
         b.setMaxLines(2);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setPadding(dp(8), dp(8), dp(8), dp(8));
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
@@ -400,20 +366,30 @@ public class LauncherActivity extends Activity {
         return g;
     }
 
+    // ------------------------------------------------------------ 控制菜单
+
+    void showControlMenu() {
+        final String[] items = {"ht-server 面板", "全部应用", "新增桌面按钮", "重新加载桌面"};
+        new AlertDialog.Builder(this).setTitle("ht 桌面").setItems(items, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                if (w == 0) startActivity(new Intent(LauncherActivity.this, PanelActivity.class));
+                else if (w == 1) openDrawer();
+                else if (w == 2) pickAppFor(-1);
+                else renderTiles();
+            }
+        }).setNegativeButton("取消", null).show();
+    }
+
     // ------------------------------------------------------------ 抽屉
 
     void openDrawer() {
         fillDrawer();
         drawer.setVisibility(View.VISIBLE);
-        drawer.setTranslationY(panelH);
-        drawer.animate().translationY(0f).setDuration(220L).start();
+        drawer.bringToFront();
     }
 
     void closeDrawer() {
-        drawer.animate().translationY(panelH).setDuration(180L).start();
-        ui.postDelayed(new Runnable() {
-            public void run() { if (drawer != null) drawer.setVisibility(View.GONE); }
-        }, 190L);
+        if (drawer != null) drawer.setVisibility(View.GONE);
     }
 
     void fillDrawer() {
@@ -442,18 +418,7 @@ public class LauncherActivity extends Activity {
                     final String label = String.valueOf(ri.loadLabel(getPackageManager()));
                     final String pkg = ri.activityInfo.packageName;
                     final String act = ri.activityInfo.name;
-                    Button b = new Button(this);
-                    b.setText(label);
-                    b.setTextColor(0xFFFFFFFF);
-                    b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                    b.setAllCaps(false);
-                    b.setSingleLine(true);
-                    b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    b.setGravity(Gravity.CENTER);
-                    b.setPadding(dp(6), dp(6), dp(6), dp(6));
-                    b.setFocusable(true);
-                    b.setFocusableInTouchMode(true);
-                    b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6, dp(12)));
+                    Button b = appCellBtn(label, pkg);
                     b.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) { launchPkg(pkg, act); }
                     });
@@ -469,6 +434,29 @@ public class LauncherActivity extends Activity {
         }
         drawerScroll.removeAllViews();
         drawerScroll.addView(box);
+    }
+
+    Button appCellBtn(String label, String pkg) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(0xFFFFFFFF);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(6), dp(6), dp(6), dp(6));
+        b.setFocusable(true);
+        b.setFocusableInTouchMode(true);
+        b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6, dp(12)));
+        try {
+            Drawable d = getPackageManager().getApplicationIcon(pkg);
+            int sz = dp(44);
+            d.setBounds(0, 0, sz, sz);
+            b.setCompoundDrawables(null, d, null, null);
+            b.setCompoundDrawablePadding(dp(6));
+        } catch (Throwable ignored) {}
+        return b;
     }
 
     void addTileByApp(String label, String pkg, String act) {
@@ -523,15 +511,8 @@ public class LauncherActivity extends Activity {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) renameTile(idx);
                 else if (w == 1) pickAppFor(idx);
-                else if (w == 2) {
-                    t.autorun = !t.autorun;
-                    saveTiles();
-                    toast("桌面启动时运行：" + (t.autorun ? "开" : "关"));
-                } else if (w == 3) {
-                    tiles.remove(idx);
-                    saveTiles();
-                    renderTiles();
-                }
+                else if (w == 2) { t.autorun = !t.autorun; saveTiles(); toast("桌面启动时运行：" + (t.autorun ? "开" : "关")); }
+                else if (w == 3) { tiles.remove(idx); saveTiles(); renderTiles(); }
             }
         }).setNegativeButton("取消", null).show();
     }
@@ -553,42 +534,165 @@ public class LauncherActivity extends Activity {
                 .setNegativeButton("取消", null).show();
     }
 
+    /** 选应用：筛选框 + 多列（图标+名称），第三方在前、系统在后；选中后列出该应用的内部可启动页面。 */
     void pickAppFor(final int idx) {
         final List<ResolveInfo> ris = loadApps();
         if (ris.isEmpty()) { toast("未找到可启动的应用"); return; }
-        final String[] labels = new String[ris.size()];
-        for (int i = 0; i < ris.size(); i++) {
-            ResolveInfo ri = ris.get(i);
-            labels[i] = String.valueOf(ri.loadLabel(getPackageManager())) + "\n" + ri.activityInfo.packageName;
-        }
-        new AlertDialog.Builder(this).setTitle("选择应用").setItems(labels, new DialogInterface.OnClickListener() {
-            public void onClick(DialogInterface d, int w) {
-                ResolveInfo ri = ris.get(w);
-                String label = String.valueOf(ri.loadLabel(getPackageManager()));
-                if (idx < 0) {
-                    Tile t = new Tile();
-                    t.name = label;
-                    t.pkg = ri.activityInfo.packageName;
-                    t.act = ri.activityInfo.name;
-                    t.autorun = false;
-                    tiles.add(t);
-                } else if (idx < tiles.size()) {
-                    Tile t = tiles.get(idx);
-                    t.pkg = ri.activityInfo.packageName;
-                    t.act = ri.activityInfo.name;
+
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final EditText filter = new EditText(this);
+        filter.setSingleLine(true);
+        filter.setHint("输入名称筛选…");
+        filter.setTextColor(0xFFE8EDF5);
+        filter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+
+        final int pcols = 4;
+        final int cellH = dp(96);
+        final int gap = dp(10);
+
+        final ScrollView sv = new ScrollView(this);
+        final LinearLayout gridBox = new LinearLayout(this);
+        gridBox.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(gridBox);
+
+        final LauncherActivity self = LauncherActivity.this;
+        final Runnable refill = new Runnable() {
+            public void run() {
+                gridBox.removeAllViews();
+                String kw = filter.getText().toString().trim().toLowerCase();
+                List<ResolveInfo> shown = new ArrayList<ResolveInfo>();
+                for (int i = 0; i < ris.size(); i++) {
+                    ResolveInfo ri = ris.get(i);
+                    String lab = String.valueOf(ri.loadLabel(getPackageManager()));
+                    if (kw.length() == 0 || lab.toLowerCase().indexOf(kw) >= 0
+                            || ri.activityInfo.packageName.toLowerCase().indexOf(kw) >= 0) shown.add(ri);
                 }
-                saveTiles();
-                renderTiles();
+                int rows = (shown.size() + pcols - 1) / pcols;
+                for (int r = 0; r < rows; r++) {
+                    LinearLayout row = new LinearLayout(self);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, cellH);
+                    if (r > 0) rlp.topMargin = gap;
+                    row.setLayoutParams(rlp);
+                    for (int c = 0; c < pcols; c++) {
+                        int k = r * pcols + c;
+                        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, cellH, 1f);
+                        cp.leftMargin = c == 0 ? 0 : gap / 2;
+                        cp.rightMargin = c == pcols - 1 ? 0 : gap / 2;
+                        if (k < shown.size()) {
+                            final ResolveInfo ri = shown.get(k);
+                            final String lab = String.valueOf(ri.loadLabel(getPackageManager()));
+                            final String pkg = ri.activityInfo.packageName;
+                            Button b = appCellBtn(lab, pkg);
+                            b.setOnClickListener(new View.OnClickListener() {
+                                public void onClick(View v) {
+                                    pickActivityFor(idx, lab, pkg);
+                                }
+                            });
+                            row.addView(b, cp);
+                        } else {
+                            row.addView(new View(self), cp);
+                        }
+                    }
+                    gridBox.addView(row);
+                }
+            }
+        };
+        filter.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable e) { refill.run(); }
+        });
+
+        LinearLayout root2 = new LinearLayout(this);
+        root2.setOrientation(LinearLayout.VERTICAL);
+        root2.setPadding(dp(10), dp(8), dp(10), dp(6));
+        root2.addView(filter, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        root2.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, (int) (sh * 0.55)));
+
+        refill.run();
+        new AlertDialog.Builder(this).setTitle("选择应用（第三方在前）").setView(root2)
+                .setNegativeButton("取消", null).show();
+    }
+
+    private LauncherActivity self { return this; }
+
+    /** 选中应用后：列出该应用内部可启动的页面供选择。 */
+    void pickActivityFor(final int idx, final String appLabel, final String pkg) {
+        final List<ActivityInfo> acts = loadAppActivities(pkg);
+        if (acts.isEmpty()) { toast("该应用没有可启动页面"); return; }
+        if (acts.size() == 1) {
+            applyAppChoice(idx, appLabel, pkg, acts.get(0).name);
+            return;
+        }
+        final String[] items = new String[acts.size()];
+        for (int i = 0; i < acts.size(); i++) {
+            String shortName = acts.get(i).name;
+            if (shortName.startsWith(pkg + ".")) shortName = shortName.substring(pkg.length() + 1);
+            items[i] = appLabel + " · " + shortName;
+        }
+        new AlertDialog.Builder(this).setTitle("选择启动页面").setItems(items, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                applyAppChoice(idx, appLabel, pkg, acts.get(w).name);
             }
         }).setNegativeButton("取消", null).show();
     }
 
+    void applyAppChoice(int idx, String appLabel, String pkg, String act) {
+        if (idx < 0) {
+            Tile t = new Tile();
+            t.name = appLabel;
+            t.pkg = pkg;
+            t.act = act;
+            t.autorun = false;
+            tiles.add(t);
+        } else if (idx < tiles.size()) {
+            Tile t = tiles.get(idx);
+            t.pkg = pkg;
+            t.act = act;
+        }
+        saveTiles();
+        renderTiles();
+    }
+
+    List<ActivityInfo> loadAppActivities(String pkg) {
+        List<ActivityInfo> out = new ArrayList<ActivityInfo>();
+        try {
+            Intent main = new Intent(Intent.ACTION_MAIN);
+            main.addCategory(Intent.CATEGORY_LAUNCHER);
+            main.setPackage(pkg);
+            List<ResolveInfo> ris = getPackageManager().queryIntentActivities(main, 0);
+            for (int i = 0; i < ris.size(); i++) out.add(ris.get(i).activityInfo);
+        } catch (Throwable ignored) {}
+        if (out.isEmpty()) {
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(pkg, PackageManager.GET_ACTIVITIES);
+                if (pi.activities != null) {
+                    for (int i = 0; i < pi.activities.length; i++) {
+                        ActivityInfo ai = pi.activities[i];
+                        if (ai.exported) out.add(ai);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /** 第三方应用在前、系统应用在后；同组按名称排序。 */
     List<ResolveInfo> loadApps() {
         Intent main = new Intent(Intent.ACTION_MAIN, null);
         main.addCategory(Intent.CATEGORY_LAUNCHER);
         List<ResolveInfo> ris = getPackageManager().queryIntentActivities(main, 0);
         Collections.sort(ris, new Comparator<ResolveInfo>() {
             public int compare(ResolveInfo a, ResolveInfo b) {
+                boolean sa = (a.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                boolean sb = (b.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                if (sa != sb) return sa ? 1 : -1;
                 return String.valueOf(a.loadLabel(getPackageManager()))
                         .compareToIgnoreCase(String.valueOf(b.loadLabel(getPackageManager())));
             }
@@ -639,5 +743,40 @@ public class LauncherActivity extends Activity {
               .append(t.autorun ? "1" : "0");
         }
         sp.edit().putString("tiles", sb.toString()).commit();
+    }
+
+    /** 应用桌面背景：读私有目录 htwallpaper.jpg，CENTER_CROP 铺满。无图则纯色。 */
+    void applyWallpaper() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "htwallpaper.jpg");
+            if (!f.isFile()) {
+                root.setBackgroundColor(0xFF0B1220);
+                return;
+            }
+            android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+            if (bmp == null) {
+                root.setBackgroundColor(0xFF0B1220);
+                return;
+            }
+            int vw = root.getWidth() > 0 ? root.getWidth() : getResources().getDisplayMetrics().widthPixels;
+            int vh = root.getHeight() > 0 ? root.getHeight() : getResources().getDisplayMetrics().heightPixels;
+            float scale = Math.max(vw / (float) bmp.getWidth(), vh / (float) bmp.getHeight());
+            int bw = Math.max(1, Math.round(bmp.getWidth() * scale));
+            int bh = Math.max(1, Math.round(bmp.getHeight() * scale));
+            android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(bmp, bw, bh, true);
+            android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable(getResources(), scaled);
+            bd.setGravity(android.view.Gravity.CENTER);
+            bd.setTileModeXY(android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    try {
+                        root.setBackground(bd);
+                        root.invalidate();
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) {
+            try { root.setBackgroundColor(0xFF0B1220); } catch (Throwable ignored) {}
+        }
     }
 }

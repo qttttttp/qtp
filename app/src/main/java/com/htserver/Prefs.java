@@ -39,6 +39,11 @@ public final class Prefs {
     private static final String BOOT_SH_ENABLE = "boot_sh_enable";
     // 拔电延时关机：插电时监测，拔电 5 分钟后提示并关机，可取消。
     private static final String CHARGE_SHUTDOWN = "charge_shutdown";
+    // ht 桌面背景：文件仓库内图片相对路径（空=无背景）
+    private static final String WALLPAPER = "ht_wallpaper";
+
+    public static String wallpaper(Context c) { return p(c).getString(WALLPAPER, ""); }
+    public static void setWallpaper(Context c, String v) { p(c).edit().putString(WALLPAPER, v).commit(); }
 
     private Prefs() {}
 
@@ -47,7 +52,8 @@ public final class Prefs {
     }
 
     public static int cmdPort(Context c) { return p(c).getInt(CMD_PORT, 8765); }
-    public static int imgPort(Context c) { return p(c).getInt(IMG_PORT, 8888); }
+    /** 图片端口已并入命令端口（单端口化，v26 起不再单独监听 8888）。 */
+    public static int imgPort(Context c) { return cmdPort(c); }
 
     /** 0=自动（优先 root，无 root 用无障碍）1=强制 root 2=强制无障碍 */
     public static int mode(Context c) { return p(c).getInt(MODE, 0); }

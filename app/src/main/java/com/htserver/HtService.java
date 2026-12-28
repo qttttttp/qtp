@@ -131,7 +131,7 @@ public class HtService extends Service {
         }
         int cmdPort = Prefs.cmdPort(this);
         int imgPort = Prefs.imgPort(this);
-        boolean singlePort = (cmdPort == imgPort);
+        boolean singlePort = true; // 图片服务并入命令端口，不再单独监听 8888
         try {
             // 单端口模式：命令服务顺带处理 /shot 与 /file/Download/*，不再单独监听图片端口
             ImageServer router = singlePort
