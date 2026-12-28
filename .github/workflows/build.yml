@@ -172,7 +172,11 @@ jobs:
           echo "下载 artifact $ART"
           curl -sSL -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/actions/artifacts/$ART/zip" -o /tmp/htremote-art.zip
           rm -rf /tmp/hrt && mkdir -p /tmp/hrt
-          unzip -o -j /tmp/htremote-art.zip "htremote-release-signed.apk" -d /tmp/hrt >/dev/null 2>&1 || true
+          echo "artifact 内容："
+          unzip -l /tmp/htremote-art.zip | head -30
+          # upload-artifact 会保留相对路径（如 release/htremote-release-signed.apk），用通配名匹配
+          unzip -o -j /tmp/htremote-art.zip "*htremote-release-signed.apk" -d /tmp/hrt >/dev/null 2>&1 || true
+          ls -l /tmp/hrt 2>/dev/null || true
           if [ -f /tmp/hrt/htremote-release-signed.apk ]; then
             cp /tmp/hrt/htremote-release-signed.apk app/src/main/assets/htremote.apk
             echo "已用 htremote 最新签名 APK 覆盖内置"
