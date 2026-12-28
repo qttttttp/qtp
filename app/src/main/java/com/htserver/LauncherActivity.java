@@ -330,15 +330,17 @@ public class LauncherActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         int a = e.getActionMasked();
+        boolean drawerOpen = drawer != null && drawer.getVisibility() == View.VISIBLE;
         if (a == MotionEvent.ACTION_DOWN) {
             downY = e.getY();
             dragging = false;
         } else if (a == MotionEvent.ACTION_MOVE) {
-            if (drawer != null && drawer.getVisibility() != View.VISIBLE) {
-                if (downY - e.getY() > dp(80)) dragging = true;
-            }
+            if (downY - e.getY() > dp(80)) dragging = true;
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-            if (dragging && downY - e.getY() > dp(110)) openDrawer();
+            if (dragging && downY - e.getY() > dp(110)) {
+                if (!drawerOpen) openDrawer();
+                else if (drawerScroll != null && drawerScroll.getScrollY() <= 0) closeDrawer();
+            }
             dragging = false;
         }
         return super.dispatchTouchEvent(e);
@@ -447,15 +449,57 @@ public class LauncherActivity extends Activity {
     // ------------------------------------------------------------ 控制菜单
 
     void showControlMenu() {
-        final String[] items = {"ht-server 面板", "全部应用", "新增桌面按钮", "重新加载桌面"};
+        final String[] items = {"ht-server 面板", "全部应用", "新增桌面按钮", "重新加载桌面",
+                "网络设置", "信号源", "打开安卓系统设置"};
         new AlertDialog.Builder(this).setTitle("ht 桌面").setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) startActivity(new Intent(LauncherActivity.this, PanelActivity.class));
                 else if (w == 1) openDrawer();
                 else if (w == 2) pickAppFor(-1);
-                else renderTiles();
+                else if (w == 3) renderTiles();
+                else if (w == 4) openSys(android.provider.Settings.ACTION_WIFI_SETTINGS, "网络设置");
+                else if (w == 5) openInputSource();
+                else openSys(android.provider.Settings.ACTION_SETTINGS, "系统设置");
             }
         }).setNegativeButton("取消", null).show();
+    }
+
+    void openSys(String action, String name) {
+        try {
+            Intent i = new Intent(action);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            try {
+                Intent i2 = new Intent(android.provider.Settings.ACTION_SETTINGS);
+                i2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i2);
+            } catch (Throwable t2) {
+                toast("无法打开" + name);
+            }
+        }
+    }
+
+    /** 信号源：先试电视设置入口，再试常见输入源 action，都不行回退系统设置。 */
+    void openInputSource() {
+        try {
+            Intent i = new Intent(Intent.ACTION_MAIN);
+            i.addCategory(Intent.CATEGORY_LAUNCHER);
+            i.setPackage("com.android.tv.settings");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return;
+        } catch (Throwable ignored) {}
+        String[] acts = {"android.settings.TV_INPUT_SETTINGS", "com.android.tv.settings.INPUTS", "android.intent.action.INPUT_SOURCE"};
+        for (int k = 0; k < acts.length; k++) {
+            try {
+                Intent i = new Intent(acts[k]);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            } catch (Throwable ignored) {}
+        }
+        openSys(android.provider.Settings.ACTION_SETTINGS, "信号源");
     }
 
     // ------------------------------------------------------------ 抽屉
@@ -464,6 +508,7 @@ public class LauncherActivity extends Activity {
         fillDrawer();
         drawer.setVisibility(View.VISIBLE);
         drawer.bringToFront();
+        try { if (drawerScroll != null) drawerScroll.scrollTo(0, 0); } catch (Throwable ignored) {}
     }
 
     void closeDrawer() {
