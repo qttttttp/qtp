@@ -64,6 +64,8 @@ public class LauncherActivity extends Activity {
     boolean dragging;
     boolean autoDone = false;
     TextView clockTv, dateTv;
+    android.widget.ImageView wallView;
+    View headerView;
     Button ctrlBtn, dServerBtn, dCloseBtn;
     final List<View> tileBtns = new ArrayList<View>();
     final List<View> drawerCells = new ArrayList<View>();
@@ -219,9 +221,17 @@ public class LauncherActivity extends Activity {
             }
         };
         root.setBackgroundColor(0xFF0B1220);
+        // v40: 壁纸用全屏 ImageView(CENTER_CROP) 铺在底层，随控件尺寸自动铺满，避免底部露出大片底色
+        wallView = new android.widget.ImageView(this);
+        wallView.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        wallView.setBackgroundColor(0x00000000);
+        FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        root.addView(wallView, wlp);
         applyWallpaper();
 
         scroll = new ScrollView(this);
+        scroll.setBackgroundColor(0x00000000);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
 
@@ -233,6 +243,7 @@ public class LauncherActivity extends Activity {
         header.setOrientation(LinearLayout.VERTICAL);
         header.setGravity(Gravity.CENTER);
         header.setPadding(0, 0, 0, dp(18));
+        headerView = header;
 
         clockTv = new TextView(this);
         clockTv.setTextColor(0xFFFFFFFF);
@@ -253,6 +264,8 @@ public class LauncherActivity extends Activity {
 
         grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setGravity(Gravity.CENTER_VERTICAL);
+        grid.setGravity(Gravity.CENTER_VERTICAL);
         content.addView(grid, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         scroll.addView(content, new FrameLayout.LayoutParams(
@@ -549,6 +562,12 @@ public class LauncherActivity extends Activity {
 
     void renderTiles() {
         // v38 centered: 只有在没有任何大图标时才显示「＋」；所有行/图标居中、等宽
+        // v40: grid 最小高度 = 屏高 - 时钟区，短内容垂直居中，长内容自然增长可滚动
+        try {
+            int sh0 = getResources().getDisplayMetrics().heightPixels;
+            int hh = (headerView != null && headerView.getHeight() > 0) ? headerView.getHeight() : dp(190);
+            grid.setMinimumHeight(Math.max(dp(200), sh0 - hh - dp(60)));
+        } catch (Throwable ignored) {}
         grid.removeAllViews();
         tileBtns.clear();
         List<View> all = new ArrayList<View>();
@@ -1143,38 +1162,34 @@ public class LauncherActivity extends Activity {
         sp.edit().putString("tiles", sb.toString()).commit();
     }
 
-    /** 应用桌面背景：读私有目录 htwallpaper.jpg，CENTER_CROP 铺满。无图则纯色。 */
+    /** 应用桌面背景：壁纸用底层 ImageView 全屏 CENTER_CROP 铺满。无图则用底色。 */
     void applyWallpaper() {
         try {
+            if (wallView == null) return;
             java.io.File f = new java.io.File(getFilesDir(), "htwallpaper.jpg");
             if (!f.isFile()) {
-                root.setBackgroundColor(0xFF0B1220);
+                runOnUiThread(new Runnable() { public void run() {
+                    try { wallView.setImageDrawable(null); } catch (Throwable ignored) {}
+                } });
                 return;
             }
-            android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+            final android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
             if (bmp == null) {
-                root.setBackgroundColor(0xFF0B1220);
+                runOnUiThread(new Runnable() { public void run() {
+                    try { wallView.setImageDrawable(null); } catch (Throwable ignored) {}
+                } });
                 return;
             }
-            int vw = root.getWidth() > 0 ? root.getWidth() : getResources().getDisplayMetrics().widthPixels;
-            int vh = root.getHeight() > 0 ? root.getHeight() : getResources().getDisplayMetrics().heightPixels;
-            float scale = Math.max(vw / (float) bmp.getWidth(), vh / (float) bmp.getHeight());
-            int bw = Math.max(1, Math.round(bmp.getWidth() * scale));
-            int bh = Math.max(1, Math.round(bmp.getHeight() * scale));
-            android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(bmp, bw, bh, true);
-            android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable(getResources(), scaled);
-            bd.setGravity(android.view.Gravity.CENTER);
-            bd.setTileModeXY(android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
             runOnUiThread(new Runnable() {
                 public void run() {
                     try {
-                        root.setBackground(bd);
-                        root.invalidate();
+                        wallView.setImageBitmap(bmp);
+                        wallView.invalidate();
                     } catch (Throwable ignored) {}
                 }
             });
         } catch (Throwable t) {
-            try { root.setBackgroundColor(0xFF0B1220); } catch (Throwable ignored) {}
+            try { wallView.setImageDrawable(null); } catch (Throwable ignored) {}
         }
     }
 }
