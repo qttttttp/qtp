@@ -168,10 +168,10 @@ public class LauncherActivity extends Activity {
         if (hasFocus) enterImmersive();
     }
 
-    @Override
     public static boolean isAlive() { return inst != null; }
     public static void closeDesk() { try { if (inst != null) inst.finish(); } catch (Throwable ignored) {} }
 
+    @Override
     protected void onDestroy() {
         if (inst == this) inst = null;
         try { unregisterReceiver(wpReceiver); } catch (Throwable ignored) {}
