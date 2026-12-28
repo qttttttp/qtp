@@ -76,7 +76,9 @@ public class LauncherActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        try { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); } catch (Throwable ignored) {}
         super.onCreate(savedInstanceState);
+        enterImmersive();
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
         tileH = dp(150);
         tileGap = dp(14);
@@ -91,6 +93,7 @@ public class LauncherActivity extends Activity {
         } catch (Throwable ignored) {}
         loadTiles();
         buildUi();
+        installImmersiveWatch();
         enterImmersive();
         ui.postDelayed(autoRunRunnable, 800L);
         ui.post(clockRunnable);
@@ -99,6 +102,8 @@ public class LauncherActivity extends Activity {
     private void enterImmersive() {
         try {
             android.view.Window w = getWindow();
+            w.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                    WindowManager.LayoutParams.FLAG_FULLSCREEN);
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 w.setDecorFitsSystemWindows(false);
                 android.view.WindowInsetsController c = w.getInsetsController();
@@ -108,20 +113,47 @@ public class LauncherActivity extends Activity {
                     c.setSystemBarsBehavior(
                             android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 }
-            } else {
-                w.getDecorView().setSystemUiVisibility(
-                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            }
+            // 所有版本都调：部分 ROM（MIUI/EMUI）对 WindowInsetsController 实现不全
+            w.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                w.setAttributes(lp);
             }
         } catch (Throwable ignored) {}
     }
 
+    /** 系统栏（状态栏/导航栏）被呼出后自动重新隐藏。 */
+    private void installImmersiveWatch() {
+        try {
+            getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(
+                    new View.OnSystemUiVisibilityChangeListener() {
+                        public void onSystemUiVisibilityChange(int vis) {
+                            if ((vis & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0
+                                    || (vis & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0) {
+                                ui.postDelayed(new Runnable() {
+                                    public void run() { enterImmersive(); }
+                                }, 800L);
+                            }
+                        }
+                    });
+        } catch (Throwable ignored) {}
+    }
+
     @Override
-    protected void onResume() { super.onResume(); enterImmersive(); }
+    protected void onResume() {
+        super.onResume();
+        enterImmersive();
+        ui.postDelayed(new Runnable() { public void run() { enterImmersive(); } }, 500L);
+    }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
