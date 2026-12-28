@@ -47,6 +47,7 @@ public class LauncherActivity extends Activity {
         String pkg;
         String act;
         boolean autorun;
+        String bg;
     }
 
     final List<Tile> tiles = new ArrayList<Tile>();
@@ -685,12 +686,13 @@ public class LauncherActivity extends Activity {
         if (t.pkg != null && t.pkg.length() > 0) {
             try {
                 Drawable d = getPackageManager().getApplicationIcon(t.pkg);
-                int sz = dp(64);
+                int sz = dp(36);
                 d.setBounds(0, 0, sz, sz);
-                b.setCompoundDrawables(null, d, null, null);
-                b.setCompoundDrawablePadding(dp(10));
+                b.setCompoundDrawables(d, null, null, null);
+                b.setCompoundDrawablePadding(dp(6));
             } catch (Throwable ignored) {}
         }
+        if (t.bg != null && t.bg.length() > 0) applyTileBg(b, t.bg);
         return b;
     }
 
@@ -709,7 +711,7 @@ public class LauncherActivity extends Activity {
         b.setFocusableInTouchMode(true);
         // v41 marks: 未选中背景透明（露出壁纸），获焦/按下才显示蓝底
         b.setShadowLayer(6f, 0f, 2f, 0xCC000000);
-        b.setBackgroundDrawable(roundBg(accent ? 0xFF0EA5A4 : 0x00000000, accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(18)));
+        b.setBackgroundDrawable(tileBg(accent));
         fastTouch(b);
         return b;
     }
@@ -742,6 +744,38 @@ public class LauncherActivity extends Activity {
         g.setCornerRadius(r);
         return g;
     }
+
+    StateListDrawable tileBg(boolean accent) {
+        StateListDrawable sd = new StateListDrawable();
+        sd.addState(new int[]{android.R.attr.state_focused}, round(accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(18)));
+        sd.addState(new int[]{android.R.attr.state_pressed}, round(accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(18)));
+        GradientDrawable n = new GradientDrawable();
+        n.setColor(accent ? 0x330EA5A4 : 0x330B1220);
+        n.setCornerRadius(dp(18));
+        n.setStroke(dp(2), 0x99FFFFFF);
+        sd.addState(new int[]{}, n);
+        return sd;
+    }
+
+    void applyTileBg(Button b, String path) {
+        try {
+            Drawable img = Drawable.createFromPath(path);
+            if (img == null) return;
+            StateListDrawable sd = new StateListDrawable();
+            GradientDrawable focusOverlay = new GradientDrawable();
+            focusOverlay.setColor(0x663B82F6);
+            focusOverlay.setCornerRadius(dp(18));
+            android.graphics.drawable.LayerDrawable ldF =
+                    new android.graphics.drawable.LayerDrawable(new Drawable[]{img, focusOverlay});
+            sd.addState(new int[]{android.R.attr.state_focused}, ldF);
+            sd.addState(new int[]{android.R.attr.state_pressed}, ldF);
+            android.graphics.drawable.LayerDrawable ldN =
+                    new android.graphics.drawable.LayerDrawable(new Drawable[]{img});
+            sd.addState(new int[]{}, ldN);
+            b.setBackgroundDrawable(sd);
+        } catch (Throwable ignored) {}
+    }
+
 
     // ------------------------------------------------------------ 控制菜单
 
@@ -873,7 +907,7 @@ public class LauncherActivity extends Activity {
                         public void onClick(View v) { launchPkg(pkg, act); }
                     });
                     b.setOnLongClickListener(new View.OnLongClickListener() {
-                        public boolean onLongClick(View v) { addTileByApp(label, pkg, act); return true; }
+                        public boolean onLongClick(View v) { drawerAppMenu(label, pkg, act); return true; }
                     });
                     drawerCells.add(b);
                     row.addView(b, cp);
@@ -958,6 +992,7 @@ public class LauncherActivity extends Activity {
         final String[] items = {
                 "修改名称（当前：" + t.name + "）",
                 "选择应用（当前：" + (t.pkg == null ? "未设置" : t.pkg) + "）",
+                "修改背景图（当前：" + (t.bg == null || t.bg.length() == 0 ? "无" : "已设") + "）",
                 "桌面启动时运行：" + (t.autorun ? "开" : "关"),
                 "删除这个按钮"
         };
@@ -965,8 +1000,9 @@ public class LauncherActivity extends Activity {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) renameTile(idx);
                 else if (w == 1) pickAppFor(idx);
-                else if (w == 2) { t.autorun = !t.autorun; saveTiles(); toast("桌面启动时运行：" + (t.autorun ? "开" : "关")); }
-                else if (w == 3) { tiles.remove(idx); saveTiles(); renderTiles(); }
+                else if (w == 2) pickTileBg(idx);
+                else if (w == 3) { t.autorun = !t.autorun; saveTiles(); toast("桌面启动时运行：" + (t.autorun ? "开" : "关")); }
+                else if (w == 4) { tiles.remove(idx); saveTiles(); renderTiles(); }
             }
         }).setNegativeButton("取消", null).show();
     }
@@ -1054,6 +1090,106 @@ public class LauncherActivity extends Activity {
                 });
             }
         } catch (Throwable ignored) {}
+    }
+
+    void pickTileBg(final int idx) {
+        if (idx < 0 || idx >= tiles.size()) return;
+        browseBg(idx, android.os.Environment.getExternalStorageDirectory());
+    }
+
+    void browseBg(final int idx, final java.io.File dir) {
+        if (dir == null || !dir.isDirectory()) { toast("目录不可读"); return; }
+        final java.io.File[] fs = dir.listFiles();
+        final java.util.List<java.io.File> dirs = new java.util.ArrayList<java.io.File>();
+        final java.util.List<java.io.File> imgs = new java.util.ArrayList<java.io.File>();
+        if (fs != null) {
+            for (int i = 0; i < fs.length; i++) {
+                java.io.File f = fs[i];
+                if (f == null || f.getName().startsWith(".")) continue;
+                if (f.isDirectory()) dirs.add(f);
+                else {
+                    String nm = f.getName().toLowerCase();
+                    if (nm.endsWith(".jpg") || nm.endsWith(".jpeg") || nm.endsWith(".png")
+                            || nm.endsWith(".webp") || nm.endsWith(".bmp")) imgs.add(f);
+                }
+            }
+        }
+        final boolean hasUp = dir.getParentFile() != null;
+        java.util.List<String> labels = new java.util.ArrayList<String>();
+        final java.util.List<java.io.File> entries = new java.util.ArrayList<java.io.File>();
+        if (hasUp) { labels.add(".. 上级目录"); entries.add(null); }
+        labels.add("清除背景图（恢复默认）"); entries.add(null);
+        for (int i = 0; i < dirs.size(); i++) { labels.add("▣ " + dirs.get(i).getName()); entries.add(dirs.get(i)); }
+        for (int i = 0; i < imgs.size(); i++) { labels.add("[图] " + imgs.get(i).getName()); entries.add(imgs.get(i)); }
+        final String[] arr = labels.toArray(new String[0]);
+        String pth = dir.getAbsolutePath();
+        String title = "选择背景图 · " + (pth.length() > 34 ? ("…" + pth.substring(pth.length() - 34)) : pth);
+        new AlertDialog.Builder(this).setTitle(title).setItems(arr, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                int off = hasUp ? 1 : 0;
+                if (hasUp && w == 0) { browseBg(idx, dir.getParentFile()); return; }
+                if (w == off) {
+                    if (idx < tiles.size()) { tiles.get(idx).bg = ""; saveTiles(); renderTiles(); toast("已清除背景图"); }
+                    return;
+                }
+                java.io.File f = entries.get(w);
+                if (f == null) return;
+                if (f.isDirectory()) { browseBg(idx, f); return; }
+                applyBgFile(idx, f);
+            }
+        }).setNegativeButton("取消", null).show();
+    }
+
+    void applyBgFile(final int idx, final java.io.File src) {
+        try {
+            java.io.File dst = new java.io.File(getFilesDir(),
+                    "tile_bg_" + idx + "_" + System.currentTimeMillis() + ".img");
+            java.io.FileInputStream in = new java.io.FileInputStream(src);
+            java.io.FileOutputStream out = new java.io.FileOutputStream(dst);
+            byte[] buf = new byte[16384]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close(); out.flush(); out.close();
+            if (idx >= 0 && idx < tiles.size()) {
+                tiles.get(idx).bg = dst.getAbsolutePath();
+                saveTiles(); renderTiles();
+                toast("已设置背景图");
+            }
+        } catch (Throwable t) { toast("设置背景图失败：" + t); }
+    }
+
+    void drawerAppMenu(final String label, final String pkg, final String act) {
+        final String[] items = {"添加到桌面", "卸载此应用"};
+        new AlertDialog.Builder(this).setTitle(label).setItems(items, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                if (w == 0) addTileByApp(label, pkg, act);
+                else if (w == 1) confirmUninstall(label, pkg);
+            }
+        }).setNegativeButton("取消", null).show();
+    }
+
+    void confirmUninstall(final String label, final String pkg) {
+        new AlertDialog.Builder(this).setTitle("卸载 " + label)
+                .setMessage("包名：" + pkg + "\n确定卸载这个应用？")
+                .setPositiveButton("卸载", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { doUninstall(pkg); }
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    void doUninstall(final String pkg) {
+        try {
+            if (Shell.hasRoot()) {
+                final String r = Shell.exec("pm uninstall --user 0 " + pkg, 15000);
+                toast(r != null && r.contains("Success") ? ("已卸载 " + pkg) : ("卸载失败：" + (r == null ? "" : r.trim())));
+                closeDrawer();
+            } else {
+                Intent i = new Intent(Intent.ACTION_DELETE);
+                i.setData(android.net.Uri.parse("package:" + pkg));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                closeDrawer();
+            }
+        } catch (Throwable t) { toast("无法卸载：" + t); }
     }
 
     /** 选应用：筛选框 + 多列（图标+名称），第三方在前、系统在后；选中后列出该应用的内部可启动页面。 */
@@ -1250,6 +1386,7 @@ public class LauncherActivity extends Activity {
             t.pkg = f[1];
             t.act = f[2];
             t.autorun = f.length > 3 && "1".equals(f[3]);
+            t.bg = f.length > 4 ? f[4] : "";
             if (t.pkg.length() > 0) tiles.add(t);
         }
     }
@@ -1262,7 +1399,9 @@ public class LauncherActivity extends Activity {
             sb.append(t.name == null ? "" : t.name).append((char) 1)
               .append(t.pkg == null ? "" : t.pkg).append((char) 1)
               .append(t.act == null ? "" : t.act).append((char) 1)
-              .append(t.autorun ? "1" : "0");
+              .append(t.autorun ? "1" : "0")
+              .append((char) 1)
+              .append(t.bg == null ? "" : t.bg);
         }
         sp.edit().putString("tiles", sb.toString()).commit();
     }

@@ -188,8 +188,8 @@ jobs:
       - name: 赋予 gradlew 执行权限
         run: chmod +x ./gradlew
 
-      - name: 编译 APK（debug + release）
-        run: ./gradlew --no-daemon assembleDebug assembleRelease
+      - name: 编译发布版 APK（release）
+        run: ./gradlew --no-daemon assembleRelease
 
       # 用仓库 Secrets 里的 JKS 密钥给 release APK 签名。
       # 未配置 Secrets 时自动跳过（release 保持未签名），不影响构建。
@@ -221,7 +221,6 @@ jobs:
         with:
           name: ht-server-apk
           path: |
-            app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/ht-server-release-signed.apk
             app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
