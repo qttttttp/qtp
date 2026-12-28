@@ -85,7 +85,7 @@ public class LauncherActivity extends Activity {
         super.onCreate(savedInstanceState);
         enterImmersive();
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
-        tileH = dp(150);
+        tileH = dp(200); // v41 marks: 大图标增高
         tileGap = dp(14);
         try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) {}
         try {
@@ -237,7 +237,7 @@ public class LauncherActivity extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(28), dp(30), dp(28), dp(30));
+        content.setPadding(dp(28), dp(30), dp(28), dp(56));
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
@@ -264,8 +264,7 @@ public class LauncherActivity extends Activity {
 
         grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setGravity(Gravity.CENTER_VERTICAL);
-        grid.setGravity(Gravity.CENTER_VERTICAL);
+        grid.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL); // v41: 底部居中
         content.addView(grid, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         scroll.addView(content, new FrameLayout.LayoutParams(
@@ -566,7 +565,7 @@ public class LauncherActivity extends Activity {
         try {
             int sh0 = getResources().getDisplayMetrics().heightPixels;
             int hh = (headerView != null && headerView.getHeight() > 0) ? headerView.getHeight() : dp(190);
-            grid.setMinimumHeight(Math.max(dp(200), sh0 - hh - dp(60)));
+            grid.setMinimumHeight(Math.max(dp(200), sh0 - hh - dp(56) - dp(30)));
         } catch (Throwable ignored) {}
         grid.removeAllViews();
         tileBtns.clear();
@@ -647,7 +646,9 @@ public class LauncherActivity extends Activity {
         b.setPadding(dp(8), dp(8), dp(8), dp(8));
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
-        b.setBackgroundDrawable(roundBg(accent ? 0xFF0EA5A4 : 0xFF1F2937, accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(16)));
+        // v41 marks: 未选中背景透明（露出壁纸），获焦/按下才显示蓝底
+        b.setShadowLayer(6f, 0f, 2f, 0xCC000000);
+        b.setBackgroundDrawable(roundBg(accent ? 0xFF0EA5A4 : 0x00000000, accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(18)));
         return b;
     }
 
@@ -836,7 +837,8 @@ public class LauncherActivity extends Activity {
         b.setPadding(dp(6), dp(6), dp(6), dp(6));
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
-        b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6, dp(12)));
+        b.setShadowLayer(5f, 0f, 2f, 0xCC000000);
+        b.setBackgroundDrawable(roundBg(0x00000000, 0xFF3B82F6, dp(12)));
         try {
             Drawable d = getPackageManager().getApplicationIcon(pkg);
             int sz = dp(44);
@@ -926,27 +928,66 @@ public class LauncherActivity extends Activity {
 
     /** 输入框初始不给输入法焦点；点击后才聚焦并弹输入法。 */
     void enableEditOnClick(final EditText et) {
+        // v41 marks: 保留 focusable，遥控器可选中；获焦时不自动弹键盘，点击或按确认键才弹
         et.setClickable(true);
-        et.setFocusable(false);
+        et.setFocusable(true);
+        et.setFocusableInTouchMode(true);
         et.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                et.setFocusable(true);
-                et.setFocusableInTouchMode(true);
-                et.requestFocus();
-                try {
-                    android.view.inputmethod.InputMethodManager imm =
-                            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                    if (imm != null) imm.showSoftInput(et, 0);
-                } catch (Throwable ignored) {}
+            public void onClick(View v) { focusAndIme(et); }
+        });
+        et.setOnKeyListener(new View.OnKeyListener() {
+            public boolean onKey(View v, int kc, android.view.KeyEvent e) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN
+                        && (kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                        || kc == android.view.KeyEvent.KEYCODE_ENTER)) {
+                    focusAndIme(et);
+                    return true;
+                }
+                return false;
+            }
+        });
+        et.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            public void onFocusChange(View v, boolean has) {
+                if (has) {
+                    try {
+                        android.view.inputmethod.InputMethodManager imm =
+                                (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
+                    } catch (Throwable ignored) {}
+                }
             }
         });
     }
 
+    void focusAndIme(final EditText et) {
+        try {
+            et.requestFocus();
+            et.setSelection(et.getText().length());
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(et, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /** 弹窗出现时不自动弹出输入法。 */
-    void hideImeUntilClick(AlertDialog dlg) {
+    void hideImeUntilClick(final AlertDialog dlg) {
         try {
             if (dlg != null && dlg.getWindow() != null) {
                 dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (dlg != null) {
+                dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+                    public void onShow(DialogInterface d) {
+                        try {
+                            View cf = dlg.getCurrentFocus();
+                            if (cf instanceof EditText) cf.clearFocus();
+                        } catch (Throwable ignored) {}
+                    }
+                });
             }
         } catch (Throwable ignored) {}
     }
