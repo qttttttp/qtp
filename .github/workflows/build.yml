@@ -155,8 +155,20 @@ jobs:
             exit 0
           fi
           API="https://api.github.com"
-          ART=$(curl -sS -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/actions/artifacts?per_page=30" | python3 -c "import sys,json;d=json.load(sys.stdin);a=[x for x in d.get('artifacts',[]) if x.get('name')=='htremote-apks' and not x.get('expired')];a.sort(key=lambda x:x['created_at'],reverse=True);print(a[0]['id'] if a else '')")
-          if [ -z "$ART" ]; then echo "未找到 htremote-apks artifact，保留内置 APK"; exit 0; fi
+          curl -sS -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/actions/artifacts?per_page=30" -o /tmp/arts.json
+          head -c 300 /tmp/arts.json; echo
+          ART=$(python3 -c "import json;d=json.load(open('/tmp/arts.json'));a=[x for x in d.get('artifacts',[]) if 'htremote' in x.get('name','') and not x.get('expired')];a.sort(key=lambda x:x['created_at'],reverse=True);print(a[0]['id'] if a else '')" 2>/dev/null || true)
+          if [ -z "$ART" ]; then
+            echo "未找到 htremote artifact（查看上面 API 原始响应：401/403=PAT 无权限，404=仓库名不对，[]=暂无构建）"
+            # 兜底：尝试取 Release 里的 apk 资产
+            curl -sS -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/releases/latest" -o /tmp/rel.json || true
+            URL=$(python3 -c "import json;d=json.load(open('/tmp/rel.json'));a=[x for x in d.get('assets',[]) if x.get('name','').endswith('.apk')];print(a[0]['browser_download_url'] if a else '')" 2>/dev/null || true)
+            if [ -n "$URL" ]; then
+              echo "使用 Release APK: $URL"
+              curl -sSL -H "Authorization: Bearer $GH_PAT" "$URL" -o app/src/main/assets/htremote.apk && echo "已用 Release APK 覆盖内置" && exit 0
+            fi
+            echo "保留内置 APK"; exit 0
+          fi
           echo "下载 artifact $ART"
           curl -sSL -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/actions/artifacts/$ART/zip" -o /tmp/htremote-art.zip
           rm -rf /tmp/hrt && mkdir -p /tmp/hrt
