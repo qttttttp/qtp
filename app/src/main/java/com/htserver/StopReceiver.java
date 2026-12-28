@@ -15,6 +15,7 @@ public class StopReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null || !ACTION_STOP.equals(intent.getAction())) return;
         L.i("用户点击通知，停止服务并退出");
+        Prefs.setUserStopped(context, true);
         try {
             context.stopService(new Intent(context, HtService.class));
         } catch (Throwable t) {
@@ -24,11 +25,15 @@ public class StopReceiver extends BroadcastReceiver {
         try {
             if (MainActivity.instance != null) MainActivity.instance.finish();
         } catch (Throwable ignored) {}
-        // 退出整个进程，确保服务/无障碍/输入法不再驻留
+        // 不立刻 killProcess：系统会立刻重新 bind 已启用的无障碍服务，导致或到 be rebind
+        // 把进程从最近任务移除并在短延迟后再退出，让用户“退出”后保持安静。
         try {
-            android.os.Process.killProcess(android.os.Process.myPid());
-        } catch (Throwable ignored) {
-            System.exit(0);
-        }
+            new Thread(new Runnable() {
+                public void run() {
+                    try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+                    try { android.os.Process.killProcess(android.os.Process.myPid()); } catch (Throwable ignored) {}
+                }
+            }).start();
+        } catch (Throwable ignored) {}
     }
 }

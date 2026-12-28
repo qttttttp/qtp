@@ -8,6 +8,7 @@ import android.content.Intent;
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (Prefs.userStopped(context)) { L.i("用户已从通知栏退出，跳过开机自启"); return; }
         HtService.start(context);
     }
 }

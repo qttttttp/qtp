@@ -118,6 +118,13 @@ public class HtService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // START_STICKY 会让系统重新拉起服务；若用户是从通知栏主动退出的，就不要复活
+        if (intent == null && Prefs.userStopped(this)) {
+            L.i("用户已退出，不再被系统自动拉起");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (intent != null) Prefs.setUserStopped(this, false);
         if (inited && cmdServer == null && imgServer == null && LanNet.hasIp()) startServers();
         return START_STICKY; // 被系统杀掉后尝试重启
     }

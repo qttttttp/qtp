@@ -41,9 +41,14 @@ public final class Prefs {
     private static final String CHARGE_SHUTDOWN = "charge_shutdown";
     // ht 桌面背景：文件仓库内图片相对路径（空=无背景）
     private static final String WALLPAPER = "ht_wallpaper";
+    // 用户从通知栏手动退出的标志：为 true 时无障碍/BootReceiver 不再自动拉起服务
+    private static final String USER_STOPPED = "user_stopped";
 
     public static String wallpaper(Context c) { return p(c).getString(WALLPAPER, ""); }
     public static void setWallpaper(Context c, String v) { p(c).edit().putString(WALLPAPER, v).commit(); }
+
+    public static boolean userStopped(Context c) { return p(c).getBoolean(USER_STOPPED, false); }
+    public static void setUserStopped(Context c, boolean v) { p(c).edit().putBoolean(USER_STOPPED, v).commit(); }
 
     private Prefs() {}
 
