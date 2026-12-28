@@ -273,10 +273,17 @@ public class LauncherActivity extends Activity {
         ctrl.setPadding(0, 0, 0, 0);
         ctrl.setFocusable(true);
         ctrl.setFocusableInTouchMode(true);
-        GradientDrawable cbg = new GradientDrawable();
-        cbg.setShape(GradientDrawable.OVAL);
-        cbg.setColor(0xFF1F2937);
-        ctrl.setBackground(cbg);
+        StateListDrawable cbg = new StateListDrawable();
+        GradientDrawable cbgF = new GradientDrawable();
+        cbgF.setShape(GradientDrawable.OVAL);
+        cbgF.setColor(0xFF3B82F6);
+        GradientDrawable cbgN = new GradientDrawable();
+        cbgN.setShape(GradientDrawable.OVAL);
+        cbgN.setColor(0xFF1F2937);
+        cbg.addState(new int[]{android.R.attr.state_focused}, cbgF);
+        cbg.addState(new int[]{android.R.attr.state_pressed}, cbgF);
+        cbg.addState(new int[]{}, cbgN);
+        ctrl.setBackgroundDrawable(cbg);
         ctrl.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showControlMenu(); }
         });
@@ -362,6 +369,10 @@ public class LauncherActivity extends Activity {
                 || kc == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
                 || kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER
                 || kc == android.view.KeyEvent.KEYCODE_ENTER;
+        if (kc == android.view.KeyEvent.KEYCODE_MENU
+                && e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            try { if (handleMenuKey()) return true; } catch (Throwable ignored) {}
+        }
         if (!isDpad) return super.dispatchKeyEvent(e);
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             View cf = getCurrentFocus();
@@ -369,6 +380,28 @@ public class LauncherActivity extends Activity {
             try { if (moveFocusByKey(kc)) return true; } catch (Throwable ignored) {}
         }
         return super.dispatchKeyEvent(e);
+    }
+
+    /** 遥控器菜单键：作用于当前获焦图标，等同长按。 */
+    boolean handleMenuKey() {
+        View cf = getCurrentFocus();
+        if (cf == null) return false;
+        if (cf == ctrlBtn) { showControlMenu(); return true; }
+        if (drawer != null && drawer.getVisibility() == View.VISIBLE) {
+            if (cf == dServerBtn || cf == dCloseBtn) return false;
+            for (int i = 0; i < drawerCells.size(); i++) {
+                if (drawerCells.get(i) == cf) { cf.performLongClick(); return true; }
+            }
+            return false;
+        }
+        for (int i = 0; i < tileBtns.size(); i++) {
+            if (tileBtns.get(i) == cf) {
+                if (i < tiles.size()) { tileMenu(i); return true; }
+                pickAppFor(-1);
+                return true;
+            }
+        }
+        return false;
     }
 
     boolean inDrawerCells(View v) {
@@ -466,6 +499,22 @@ public class LauncherActivity extends Activity {
                 ctrlBtn.requestFocus();
                 return true;
             }
+            if (kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                // 在 ctrl 上按下 → 回到第一格
+                if (cf == ctrlBtn && tileBtns.size() > 0) {
+                    tileBtns.get(0).requestFocus();
+                    return true;
+                }
+                int ti = -1;
+                for (int i = 0; i < tileBtns.size(); i++) {
+                    if (tileBtns.get(i) == cf) { ti = i; break; }
+                }
+                int rows = (tileBtns.size() + cols - 1) / cols;
+                if (ti >= 0 && rows > 0 && ti / cols == rows - 1) {
+                    openDrawer();
+                    return true;
+                }
+            }
             return true;
         }
         View target = vis.get(best);
@@ -499,6 +548,7 @@ public class LauncherActivity extends Activity {
     }
 
     void renderTiles() {
+        // v38 centered: 只有在没有任何大图标时才显示「＋」；所有行/图标居中、等宽
         grid.removeAllViews();
         tileBtns.clear();
         List<View> all = new ArrayList<View>();
@@ -513,29 +563,38 @@ public class LauncherActivity extends Activity {
             all.add(b);
             tileBtns.add(b);
         }
-        Button add = plainTileBtn("＋", true, 30);
-        add.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { pickAppFor(-1); }
-        });
-        all.add(add);
-        tileBtns.add(add);
+        if (tiles.isEmpty()) {
+            Button add = plainTileBtn("＋", true, 30);
+            add.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { pickAppFor(-1); }
+            });
+            all.add(add);
+            tileBtns.add(add);
+        }
 
         int n = all.size();
+        if (n == 0) return;
+        int avail = getResources().getDisplayMetrics().widthPixels;
+        try { if (root != null && root.getWidth() > 0) avail = root.getWidth(); } catch (Throwable ignored) {}
+        avail -= dp(28) * 2;
+        int cellW = (avail - tileGap * cols) / cols;
+        if (cellW < dp(64)) cellW = dp(64);
         int rows = (n + cols - 1) / cols;
         for (int r = 0; r < rows; r++) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_HORIZONTAL);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, tileH);
             rlp.topMargin = r == 0 ? 0 : tileGap;
             row.setLayoutParams(rlp);
             for (int c = 0; c < cols; c++) {
                 int k = r * cols + c;
-                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, tileH, 1f);
-                cp.leftMargin = c == 0 ? 0 : tileGap / 2;
-                cp.rightMargin = c == cols - 1 ? 0 : tileGap / 2;
-                if (k < n) row.addView(all.get(k), cp);
-                else row.addView(new View(this), cp);
+                if (k >= n) break;
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cellW, tileH);
+                cp.leftMargin = tileGap / 2;
+                cp.rightMargin = tileGap / 2;
+                row.addView(all.get(k), cp);
             }
             grid.addView(row);
         }
