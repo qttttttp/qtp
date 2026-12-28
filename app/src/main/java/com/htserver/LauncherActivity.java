@@ -67,6 +67,7 @@ public class LauncherActivity extends Activity {
     android.widget.ImageView wallView;
     View headerView;
     Button ctrlBtn, dServerBtn, dCloseBtn;
+    public static LauncherActivity inst;
     final List<View> tileBtns = new ArrayList<View>();
     final List<View> drawerCells = new ArrayList<View>();
     final android.content.BroadcastReceiver wpReceiver = new android.content.BroadcastReceiver() {
@@ -83,6 +84,7 @@ public class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         try { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); } catch (Throwable ignored) {}
         super.onCreate(savedInstanceState);
+        inst = this;
         enterImmersive();
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
         tileH = dp(200); // v41 marks: 大图标增高
@@ -167,7 +169,11 @@ public class LauncherActivity extends Activity {
     }
 
     @Override
+    public static boolean isAlive() { return inst != null; }
+    public static void closeDesk() { try { if (inst != null) inst.finish(); } catch (Throwable ignored) {} }
+
     protected void onDestroy() {
+        if (inst == this) inst = null;
         try { unregisterReceiver(wpReceiver); } catch (Throwable ignored) {}
         ui.removeCallbacks(autoRunRunnable);
         ui.removeCallbacks(clockRunnable);
@@ -299,6 +305,7 @@ public class LauncherActivity extends Activity {
         ctrl.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showControlMenu(); }
         });
+        fastTouch(ctrl);
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(60), dp(60));
         clp.gravity = Gravity.TOP | Gravity.END;
         clp.topMargin = dp(14);
@@ -559,6 +566,60 @@ public class LauncherActivity extends Activity {
         sc.scrollTo(0, want);
     }
 
+    /** 触摸单击立即触发（避免 focusableInTouchMode 首击只吃焦点），长按/拖动仍走原逻辑。 */
+    void fastTouch(final View v) {
+        v.setOnTouchListener(new View.OnTouchListener() {
+            long downAt; boolean moved; float downX, downY, prevY;
+            android.widget.ScrollView sc;
+            public boolean onTouch(View view, android.view.MotionEvent e) {
+                int a = e.getAction();
+                if (a == android.view.MotionEvent.ACTION_DOWN) {
+                    downAt = System.currentTimeMillis();
+                    downX = e.getX(); downY = e.getY(); prevY = downY;
+                    moved = false;
+                    sc = findScroll(view);
+                    view.setPressed(true);
+                    return true;
+                }
+                if (a == android.view.MotionEvent.ACTION_MOVE) {
+                    if (!moved && (Math.abs(e.getY() - downY) > dp(12)
+                            || Math.abs(e.getX() - downX) > dp(12))) moved = true;
+                    if (moved) {
+                        view.setPressed(false);
+                        if (sc != null) {
+                            int dy = (int) (prevY - e.getY());
+                            if (dy != 0) sc.scrollBy(0, dy);
+                        }
+                    }
+                    prevY = e.getY();
+                    return true;
+                }
+                if (a == android.view.MotionEvent.ACTION_CANCEL) {
+                    view.setPressed(false);
+                    return true;
+                }
+                if (a == android.view.MotionEvent.ACTION_UP) {
+                    view.setPressed(false);
+                    if (moved) return true;
+                    long dt = System.currentTimeMillis() - downAt;
+                    if (dt >= 450 && view.performLongClick()) return true;
+                    view.performClick();
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    android.widget.ScrollView findScroll(View v) {
+        android.view.ViewParent p = v.getParent();
+        while (p != null) {
+            if (p instanceof android.widget.ScrollView) return (android.widget.ScrollView) p;
+            p = p.getParent();
+        }
+        return null;
+    }
+
     void renderTiles() {
         // v38 centered: 只有在没有任何大图标时才显示「＋」；所有行/图标居中、等宽
         // v40: grid 最小高度 = 屏高 - 时钟区，短内容垂直居中，长内容自然增长可滚动
@@ -649,6 +710,7 @@ public class LauncherActivity extends Activity {
         // v41 marks: 未选中背景透明（露出壁纸），获焦/按下才显示蓝底
         b.setShadowLayer(6f, 0f, 2f, 0xCC000000);
         b.setBackgroundDrawable(roundBg(accent ? 0xFF0EA5A4 : 0x00000000, accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(18)));
+        fastTouch(b);
         return b;
     }
 
@@ -662,6 +724,7 @@ public class LauncherActivity extends Activity {
         b.setFocusableInTouchMode(true);
         b.setPadding(dp(14), dp(6), dp(14), dp(6));
         b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6, dp(10)));
+        fastTouch(b);
         return b;
     }
 
@@ -839,6 +902,7 @@ public class LauncherActivity extends Activity {
         b.setFocusableInTouchMode(true);
         b.setShadowLayer(5f, 0f, 2f, 0xCC000000);
         b.setBackgroundDrawable(roundBg(0x00000000, 0xFF3B82F6, dp(12)));
+        fastTouch(b);
         try {
             Drawable d = getPackageManager().getApplicationIcon(pkg);
             int sz = dp(44);

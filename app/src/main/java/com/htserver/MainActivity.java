@@ -119,6 +119,7 @@ public class MainActivity extends Activity {
     private Button dlnaBtn;
     private Button chargeBtn;
     private Button chargeOffBtn;
+    private Button deskModeBtn;
     private final Handler handler = new Handler();
 
     /** 本次进程是否已经自动弹过截屏授权框：避免每次回到界面都弹一次骚扰。 */
@@ -401,10 +402,16 @@ public class MainActivity extends Activity {
 
         // 5.1) 桌面：启动桌面模式（不需设为默认桌面）+ 设为系统默认桌面
         LinearLayout deskRow = row();
-        Button deskModeBtn = mkBtn();
+        deskModeBtn = mkBtn();
         deskModeBtn.setText("启动桌面模式");
         deskModeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
+                if (LauncherActivity.isAlive()) {
+                    LauncherActivity.closeDesk();
+                    toast("已关闭桌面模式");
+                    refresh();
+                    return;
+                }
                 try {
                     startActivity(new Intent(MainActivity.this, LauncherActivity.class));
                 } catch (Throwable t) {
@@ -783,6 +790,10 @@ public class MainActivity extends Activity {
     private void refresh() {
         HtService s = HtService.instance;
         RootEnv e = s != null ? s.env : null;
+
+        // 桌面模式按钮文案随 ht 桌面是否在运行切换
+        if (deskModeBtn != null)
+            deskModeBtn.setText(LauncherActivity.isAlive() ? "关闭桌面模式" : "启动桌面模式");
 
         // 按钮宽度只有约 1/3 屏，文案要短，否则会被截断成省略号
         modeBtn.setText("引擎 " + modeName(Prefs.mode(this))
@@ -1164,6 +1175,60 @@ public class MainActivity extends Activity {
     /** 所有按钮（按创建顺序），用于遥控器方向键在按钮间切焦点。 */
     private final java.util.List<Button> navBtns = new java.util.ArrayList<Button>();
 
+    /** 触摸单击立即触发（避免 focusableInTouchMode 首击只吃焦点），长按/拖动仍走原逻辑。 */
+    private void fastTouch(final View v) {
+        v.setOnTouchListener(new View.OnTouchListener() {
+            long downAt; boolean moved; float downX, downY, prevY;
+            android.widget.ScrollView sc;
+            public boolean onTouch(View view, android.view.MotionEvent e) {
+                int a = e.getAction();
+                if (a == android.view.MotionEvent.ACTION_DOWN) {
+                    downAt = System.currentTimeMillis();
+                    downX = e.getX(); downY = e.getY(); prevY = downY;
+                    moved = false;
+                    sc = findScroll(view);
+                    view.setPressed(true);
+                    return true;
+                }
+                if (a == android.view.MotionEvent.ACTION_MOVE) {
+                    if (!moved && (Math.abs(e.getY() - downY) > dp(12)
+                            || Math.abs(e.getX() - downX) > dp(12))) moved = true;
+                    if (moved) {
+                        view.setPressed(false);
+                        if (sc != null) {
+                            int dy = (int) (prevY - e.getY());
+                            if (dy != 0) sc.scrollBy(0, dy);
+                        }
+                    }
+                    prevY = e.getY();
+                    return true;
+                }
+                if (a == android.view.MotionEvent.ACTION_CANCEL) {
+                    view.setPressed(false);
+                    return true;
+                }
+                if (a == android.view.MotionEvent.ACTION_UP) {
+                    view.setPressed(false);
+                    if (moved) return true;
+                    long dt = System.currentTimeMillis() - downAt;
+                    if (dt >= 450 && view.performLongClick()) return true;
+                    view.performClick();
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private android.widget.ScrollView findScroll(View v) {
+        android.view.ViewParent p = v.getParent();
+        while (p != null) {
+            if (p instanceof android.widget.ScrollView) return (android.widget.ScrollView) p;
+            p = p.getParent();
+        }
+        return null;
+    }
+
     private Button mkBtn() {
         Button b = new Button(this);
         b.setTextSize(12f);
@@ -1177,6 +1242,7 @@ public class MainActivity extends Activity {
         b.setMinHeight(dp(30));
         b.setMinimumWidth(0);
         b.setPadding(dp(2), 0, dp(2), 0);
+        fastTouch(b);
         navBtns.add(b);
         return b;
     }
