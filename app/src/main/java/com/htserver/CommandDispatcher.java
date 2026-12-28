@@ -447,6 +447,9 @@ public final class CommandDispatcher {
     // 文字输入
     //------------------------------------------------------------------
     private String doInput(String text) {
+        // v44: 本应用自身在前台且有聚焦输入框时直接写入（不需要 root/无障碍/输入法）
+        String own = MainActivity.appendOwnInput(text);
+        if (own != null) return own;
         if (useRoot()) {
             boolean ascii = true;
             for (int i = 0; i < text.length(); i++) {
@@ -477,6 +480,8 @@ public final class CommandDispatcher {
      * 无障碍 ACTION_SET_TEXT 整体重写；客户端每次发全文，天然无乱序问题。
      */
     private String doSetInput(String text) {
+        String own = MainActivity.setOwnInput(text);
+        if (own != null) return own;
         if (HtAccessibility.isReady()) return noRoot.setInputText(text);
         if (useRoot() && env.inputText) {
             // 无无障碍：只能追加（input text 无法替换），如实说明

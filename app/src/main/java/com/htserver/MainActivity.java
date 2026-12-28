@@ -68,6 +68,44 @@ public class MainActivity extends Activity {
     /** 拿不到系统剪贴板时的最后兜底：发剪贴/前台读的缓存综合判断交给调用方，这里仅返回前台缓存。 */
     public static String foreClipCache() { return sForeClip; }
 
+    /** 本应用在前台、且有聚焦的输入框时，把文本直接写进该输入框（本进程内操作，不需要任何权限）。 */
+    public static String appendOwnInput(String text) {
+        EditText et = ownFocusedEdit();
+        if (et == null) return null;
+        String t = text == null ? "" : text;
+        try {
+            int s = Math.max(0, Math.min(et.getSelectionStart(), et.getText().length()));
+            et.getText().insert(s, t);
+            return "OK(本应用输入框追加 " + t.length() + " 字)";
+        } catch (Throwable ex) {
+            return null;
+        }
+    }
+
+    public static String setOwnInput(String text) {
+        EditText et = ownFocusedEdit();
+        if (et == null) return null;
+        String t = text == null ? "" : text;
+        try {
+            et.setText(t);
+            et.setSelection(t.length());
+            return "OK(本应用输入框设为 " + t.length() + " 字)";
+        } catch (Throwable ex) {
+            return null;
+        }
+    }
+
+    private static EditText ownFocusedEdit() {
+        MainActivity a = instance;
+        if (a == null || a.isFinishing()) return null;
+        try {
+            if (!a.hasWindowFocus()) return null;
+            View v = a.getCurrentFocus();
+            if (v instanceof EditText) return (EditText) v;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private TextView log;
     private ScrollView logSv;
     private String lastLogText = "";
@@ -128,6 +166,11 @@ public class MainActivity extends Activity {
         instance = this;
         Prefs.setUserStopped(this, false);
 
+        // v44: 横屏时把日志移到右侧（左侧按钮列 + 右侧日志两栏）
+        boolean land = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        LinearLayout outer = land ? new LinearLayout(this) : null;
+        if (outer != null) outer.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(8);
@@ -397,8 +440,15 @@ public class MainActivity extends Activity {
         log.setFocusableInTouchMode(false);
         logSv = new ScrollView(this);
         logSv.addView(log, new ScrollView.LayoutParams(-1, -2));
-        root.addView(logSv, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
+        if (land) {
+            int colH = (int) (getResources().getDisplayMetrics().heightPixels * 0.82f);
+            outer.addView(root, new LinearLayout.LayoutParams(0, colH, 56f));
+            outer.addView(logSv, new LinearLayout.LayoutParams(0, colH, 44f));
+            setContentView(outer);
+        } else {
+            root.addView(logSv, new LinearLayout.LayoutParams(-1, 0, 1));
+            setContentView(root);
+        }
         // 进入界面后让方向键立即可用：退出触摸模式，并把焦点放到第一个按钮上
         // （否则按方向键无任何响应）。
         root.setFocusableInTouchMode(true);
