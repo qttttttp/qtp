@@ -14,11 +14,15 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -29,7 +33,7 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 
-/** ht 桌面：作为系统默认桌面；大按钮（默认点播/直播）+ 右上角 ht-server 弹窗入口。 */
+/** ht 桌面（参考 OneTV 首页）：无顶栏标题，顶部为可折叠时钟架 + 可滚动的应用大图标网格；底部上滑弹出应用抽屉。 */
 public class LauncherActivity extends Activity {
 
     static class Tile {
@@ -40,20 +44,36 @@ public class LauncherActivity extends Activity {
     }
 
     final List<Tile> tiles = new ArrayList<Tile>();
-    LinearLayout tilesRow;
-    TextView clockTv;
     SharedPreferences sp;
     final Handler ui = new Handler(Looper.getMainLooper());
+    FrameLayout root;
+    ScrollView scroll;
+    LinearLayout grid;
+    LinearLayout header;
+    LinearLayout drawer;      // 上滑出来的应用抽屉
+    ScrollView drawerScroll;
+    TextView clockTv, dateTv;
     boolean autoDone = false;
+    int cols = 4;
+    int tileH, tileGap;
+    int collapsePx;
+    float touchDownY;
+    boolean dragging;
+    float lastVel;
+    long lastMoveAt;
+    int lastY;
+    int panelH;
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
-
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
+        tileH = dp(150);
+        tileGap = dp(14);
+        collapsePx = dp(320);
         try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) {}
         loadTiles();
         buildUi();
@@ -107,7 +127,8 @@ public class LauncherActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // 默认桌面：Back 不做任何事（或呼出 ht-server 弹窗）
+        if (drawer != null && drawer.getVisibility() == View.VISIBLE) { closeDrawer(); return; }
+        // 默认桌面：不退出
     }
 
     final Runnable clockRunnable = new Runnable() {
@@ -118,7 +139,9 @@ public class LauncherActivity extends Activity {
     };
 
     void updateClock() {
-        if (clockTv != null) clockTv.setText(new SimpleDateFormat("HH:mm").format(new Date()));
+        Date now = new Date();
+        if (clockTv != null) clockTv.setText(new SimpleDateFormat("HH:mm").format(now));
+        if (dateTv != null) dateTv.setText(new SimpleDateFormat("M月d日 EEEE").format(now));
     }
 
     final Runnable autoRunRunnable = new Runnable() {
@@ -129,111 +152,223 @@ public class LauncherActivity extends Activity {
             if (System.currentTimeMillis() - last < 60000L) return;
             sp.edit().putLong("autorun_at", System.currentTimeMillis()).commit();
             final List<Integer> ids = new ArrayList<Integer>();
-            for (int i = 0; i < tiles.size(); i++) {
-                if (tiles.get(i).autorun) ids.add(Integer.valueOf(i));
-            }
+            for (int i = 0; i < tiles.size(); i++) if (tiles.get(i).autorun) ids.add(Integer.valueOf(i));
             for (int k = 0; k < ids.size(); k++) {
                 final int idx = ids.get(k).intValue();
-                ui.postDelayed(new Runnable() {
-                    public void run() { launchTile(idx); }
-                }, 1200L + k * 900L);
+                ui.postDelayed(new Runnable() { public void run() { launchTile(idx); } }, 1200L + k * 900L);
             }
         }
     };
 
+    // ------------------------------------------------------------ UI
+
     void buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root = new FrameLayout(this);
         root.setBackgroundColor(0xFF0B1220);
 
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(24), dp(16), dp(24), dp(8));
+        scroll = new ScrollView(this) {
+            @Override
+            protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+                super.onScrollChanged(l, t, oldl, oldt);
+                applyShelf(t);
+            }
+        };
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
 
-        TextView title = new TextView(this);
-        title.setText("ht 桌面");
-        title.setTextColor(0xFFE8EDF5);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(28), 0, dp(28), dp(30));
+
+        // 顶部时钟架（随下滑折叠）
+        header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setGravity(Gravity.CENTER);
+        header.setPadding(0, dp(36), 0, dp(18));
 
         clockTv = new TextView(this);
-        clockTv.setTextColor(0xFF9CA3AF);
-        clockTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        clockTv.setPadding(dp(12), 0, dp(18), 0);
+        clockTv.setTextColor(0xFFFFFFFF);
+        clockTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 68);
+        clockTv.setGravity(Gravity.CENTER);
+        clockTv.setShadowLayer(8f, 0f, 3f, 0xAA000000);
 
+        dateTv = new TextView(this);
+        dateTv.setTextColor(0xFFB6C2D4);
+        dateTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        dateTv.setGravity(Gravity.CENTER);
+        dateTv.setPadding(0, dp(4), 0, 0);
+
+        LinearLayout headButtons = new LinearLayout(this);
+        headButtons.setOrientation(LinearLayout.HORIZONTAL);
+        headButtons.setGravity(Gravity.CENTER);
+        headButtons.setPadding(0, dp(12), 0, 0);
         Button serverBtn = smallBtn("ht-server");
         serverBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 startActivity(new Intent(LauncherActivity.this, PanelActivity.class));
             }
         });
+        Button appsBtn = smallBtn("应用");
+        appsBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openDrawer(); }
+        });
+        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
+        sbp.leftMargin = dp(6); sbp.rightMargin = dp(6);
+        headButtons.addView(serverBtn, sbp);
+        headButtons.addView(appsBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
 
-        top.addView(title);
-        top.addView(clockTv);
-        top.addView(serverBtn);
-        root.addView(top, new LinearLayout.LayoutParams(
+        header.addView(clockTv);
+        header.addView(dateTv);
+        header.addView(headButtons);
+        content.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        tilesRow = new LinearLayout(this);
-        tilesRow.setOrientation(LinearLayout.HORIZONTAL);
-        tilesRow.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        tlp.setMargins(dp(20), dp(10), dp(20), dp(10));
-        root.addView(tilesRow, tlp);
-
-        TextView hint = new TextView(this);
-        hint.setText("确认键 = 打开应用 · 长按 = 菜单（改名 / 换应用 / 桌面启动时运行 / 删除）");
-        hint.setTextColor(0xFF6B7280);
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, 0, 0, dp(16));
-        root.addView(hint, new LinearLayout.LayoutParams(
+        grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        content.addView(grid, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        scroll.addView(content);
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // 上滑应用抽屉（从底部升起）
+        panelH = getResources().getDisplayMetrics().heightPixels * 3 / 4;
+        drawer = new LinearLayout(this);
+        drawer.setOrientation(LinearLayout.VERTICAL);
+        drawer.setBackgroundColor(0xF20E1420);
+        drawer.setPadding(dp(26), dp(16), dp(26), dp(16));
+
+        LinearLayout dHead = new LinearLayout(this);
+        dHead.setOrientation(LinearLayout.HORIZONTAL);
+        dHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView dTitle = new TextView(this);
+        dTitle.setText("全部应用");
+        dTitle.setTextColor(0xFFFFFFFF);
+        dTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        dTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button dClose = smallBtn("关闭");
+        dClose.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { closeDrawer(); } });
+        Button dServer = smallBtn("ht-server");
+        dServer.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { startActivity(new Intent(LauncherActivity.this, PanelActivity.class)); }
+        });
+        LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
+        dbp.leftMargin = dp(8);
+        dHead.addView(dTitle);
+        dHead.addView(dServer, dbp);
+        dHead.addView(dClose, dbp);
+        drawer.addView(dHead, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        drawerScroll = new ScrollView(this);
+        drawerScroll.setVerticalScrollBarEnabled(false);
+        drawer.addView(drawerScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, panelH);
+        dlp.gravity = Gravity.BOTTOM;
+        root.addView(drawer, dlp);
+        drawer.setTranslationY(panelH);
+        drawer.setVisibility(View.GONE);
+
+        // 上滑手势：整屏监听，向上拉超过阈值就开抽屉
+        root.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                int a = e.getActionMasked();
+                if (a == MotionEvent.ACTION_DOWN) {
+                    touchDownY = e.getY();
+                    dragging = false;
+                    lastY = (int) e.getY();
+                    lastMoveAt = e.getEventTime();
+                    lastVel = 0f;
+                } else if (a == MotionEvent.ACTION_MOVE) {
+                    int y = (int) e.getY();
+                    long t = e.getEventTime();
+                    long dt = t - lastMoveAt;
+                    if (dt > 0) lastVel = (lastY - y) / (float) dt * 1000f;
+                    lastY = y; lastMoveAt = t;
+                    if (touchDownY - e.getY() > dp(90)) dragging = true;
+                } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                    if (dragging && touchDownY - e.getY() > dp(120)) openDrawer();
+                    dragging = false;
+                }
+                return false;
+            }
+        });
 
         setContentView(root);
         renderTiles();
         updateClock();
     }
 
+    void applyShelf(int scrollY) {
+        float frac = Math.min(1f, Math.max(0f, scrollY / (float) collapsePx));
+        float alpha = Math.min(1f, Math.max(0f, 1f - 1.6f * frac));
+        header.setAlpha(alpha);
+        header.setTranslationY(-scrollY * 0.45f);
+    }
+
     void renderTiles() {
-        tilesRow.removeAllViews();
+        grid.removeAllViews();
+        List<View> all = new ArrayList<View>();
         for (int i = 0; i < tiles.size(); i++) {
             final int idx = i;
             Tile t = tiles.get(i);
-            Button b = tileBtn(t.name == null ? "" : t.name, false);
+            Button b = tileBtn(t.name == null ? "" : t.name, false, 22);
             b.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) { launchTile(idx); }
             });
             b.setOnLongClickListener(new View.OnLongClickListener() {
                 public boolean onLongClick(View v) { tileMenu(idx); return true; }
             });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(210), 1f);
-            p.setMargins(dp(10), 0, dp(10), 0);
-            tilesRow.addView(b, p);
-            if (i == 0) b.requestFocus();
+            all.add(b);
         }
-        Button add = tileBtn("＋ 添加", true);
+        Button add = tileBtn("＋", true, 30);
         add.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { pickAppFor(-1); }
         });
-        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, dp(210), 1f);
-        ap.setMargins(dp(10), 0, dp(10), 0);
-        tilesRow.addView(add, ap);
+        all.add(add);
+
+        int n = all.size();
+        int rows = (n + cols - 1) / cols;
+        for (int r = 0; r < rows; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, tileH);
+            rlp.topMargin = r == 0 ? 0 : tileGap;
+            row.setLayoutParams(rlp);
+            for (int c = 0; c < cols; c++) {
+                int k = r * cols + c;
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, tileH, 1f);
+                cp.leftMargin = c == 0 ? 0 : tileGap / 2;
+                cp.rightMargin = c == cols - 1 ? 0 : tileGap / 2;
+                if (k < n) row.addView(all.get(k), cp);
+                else {
+                    View sp = new View(this);
+                    row.addView(sp, cp);
+                }
+            }
+            grid.addView(row);
+        }
+        if (n > 0) all.get(0).requestFocus();
     }
 
-    Button tileBtn(String label, boolean accent) {
+    Button tileBtn(String label, boolean accent, int sp2) {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(0xFFFFFFFF);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp2);
         b.setAllCaps(false);
         b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(10), dp(10), dp(10), dp(10));
+        b.setSingleLine(false);
+        b.setMaxLines(2);
+        b.setPadding(dp(8), dp(8), dp(8), dp(8));
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
-        b.setBackgroundDrawable(roundBg(accent ? 0xFF0EA5A4 : 0xFF1F2937, accent ? 0xFF14B8A6 : 0xFF3B82F6));
+        b.setBackgroundDrawable(roundBg(accent ? 0xFF0EA5A4 : 0xFF1F2937, accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(16)));
         return b;
     }
 
@@ -241,48 +376,138 @@ public class LauncherActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(0xFFFFFFFF);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         b.setAllCaps(false);
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
-        b.setPadding(dp(16), dp(8), dp(16), dp(8));
-        b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6));
+        b.setPadding(dp(14), dp(6), dp(14), dp(6));
+        b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6, dp(10)));
         return b;
     }
 
-    StateListDrawable roundBg(int normal, int focus) {
+    StateListDrawable roundBg(int normal, int focus, int r) {
         StateListDrawable sd = new StateListDrawable();
-        sd.addState(new int[]{android.R.attr.state_focused}, round(focus));
-        sd.addState(new int[]{android.R.attr.state_pressed}, round(focus));
-        sd.addState(new int[]{}, round(normal));
+        sd.addState(new int[]{android.R.attr.state_focused}, round(focus, r));
+        sd.addState(new int[]{android.R.attr.state_pressed}, round(focus, r));
+        sd.addState(new int[]{}, round(normal, r));
         return sd;
     }
 
-    GradientDrawable round(int color) {
+    GradientDrawable round(int color, int r) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        g.setCornerRadius(dp(14));
+        g.setCornerRadius(r);
         return g;
     }
+
+    // ------------------------------------------------------------ 抽屉
+
+    void openDrawer() {
+        fillDrawer();
+        drawer.setVisibility(View.VISIBLE);
+        drawer.setTranslationY(panelH);
+        drawer.animate().translationY(0f).setDuration(220L).start();
+    }
+
+    void closeDrawer() {
+        drawer.animate().translationY(panelH).setDuration(180L).start();
+        ui.postDelayed(new Runnable() {
+            public void run() { if (drawer != null) drawer.setVisibility(View.GONE); }
+        }, 190L);
+    }
+
+    void fillDrawer() {
+        List<ResolveInfo> ris = loadApps();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(12), 0, 0);
+        int dcols = 5;
+        int cellH = dp(110);
+        int gap = dp(12);
+        int rows = (ris.size() + dcols - 1) / dcols;
+        for (int r = 0; r < rows; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, cellH);
+            if (r > 0) rlp.topMargin = gap;
+            row.setLayoutParams(rlp);
+            for (int c = 0; c < dcols; c++) {
+                int k = r * dcols + c;
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, cellH, 1f);
+                cp.leftMargin = c == 0 ? 0 : gap / 2;
+                cp.rightMargin = c == dcols - 1 ? 0 : gap / 2;
+                if (k < ris.size()) {
+                    ResolveInfo ri = ris.get(k);
+                    final String label = String.valueOf(ri.loadLabel(getPackageManager()));
+                    final String pkg = ri.activityInfo.packageName;
+                    final String act = ri.activityInfo.name;
+                    Button b = new Button(this);
+                    b.setText(label);
+                    b.setTextColor(0xFFFFFFFF);
+                    b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                    b.setAllCaps(false);
+                    b.setSingleLine(true);
+                    b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    b.setGravity(Gravity.CENTER);
+                    b.setPadding(dp(6), dp(6), dp(6), dp(6));
+                    b.setFocusable(true);
+                    b.setFocusableInTouchMode(true);
+                    b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6, dp(12)));
+                    b.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) { launchPkg(pkg, act); }
+                    });
+                    b.setOnLongClickListener(new View.OnLongClickListener() {
+                        public boolean onLongClick(View v) { addTileByApp(label, pkg, act); return true; }
+                    });
+                    row.addView(b, cp);
+                } else {
+                    row.addView(new View(this), cp);
+                }
+            }
+            box.addView(row);
+        }
+        drawerScroll.removeAllViews();
+        drawerScroll.addView(box);
+    }
+
+    void addTileByApp(String label, String pkg, String act) {
+        Tile t = new Tile();
+        t.name = label;
+        t.pkg = pkg;
+        t.act = act;
+        t.autorun = false;
+        tiles.add(t);
+        saveTiles();
+        renderTiles();
+        closeDrawer();
+        toast("已添加「" + label + "」到桌面");
+    }
+
+    // ------------------------------------------------------------ 启动 / 菜单
 
     void launchTile(int idx) {
         if (idx < 0 || idx >= tiles.size()) return;
         Tile t = tiles.get(idx);
         if (t.pkg == null || t.pkg.length() == 0) { toast("未设置应用"); return; }
+        launchPkg(t.pkg, t.act);
+    }
+
+    void launchPkg(String pkg, String act) {
         try {
             Intent i;
-            if (t.act != null && t.act.length() > 0) {
+            if (act != null && act.length() > 0) {
                 i = new Intent();
-                i.setComponent(new ComponentName(t.pkg, t.act));
+                i.setComponent(new ComponentName(pkg, act));
             } else {
                 i = new Intent(Intent.ACTION_MAIN);
                 i.addCategory(Intent.CATEGORY_LAUNCHER);
-                i.setPackage(t.pkg);
+                i.setPackage(pkg);
             }
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         } catch (Throwable ex) {
-            toast("打开失败：" + t.name + "（应用未安装？）");
+            toast("打开失败：" + pkg);
         }
     }
 
@@ -320,7 +545,7 @@ public class LauncherActivity extends Activity {
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         String s = et.getText().toString().trim();
-                        t.name = s.length() > 0 ? s : t.name;
+                        if (s.length() > 0) t.name = s;
                         saveTiles();
                         renderTiles();
                     }
@@ -334,8 +559,7 @@ public class LauncherActivity extends Activity {
         final String[] labels = new String[ris.size()];
         for (int i = 0; i < ris.size(); i++) {
             ResolveInfo ri = ris.get(i);
-            String lab = String.valueOf(ri.loadLabel(getPackageManager()));
-            labels[i] = lab + "\n" + ri.activityInfo.packageName;
+            labels[i] = String.valueOf(ri.loadLabel(getPackageManager())) + "\n" + ri.activityInfo.packageName;
         }
         new AlertDialog.Builder(this).setTitle("选择应用").setItems(labels, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
