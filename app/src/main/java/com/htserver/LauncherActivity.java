@@ -620,7 +620,6 @@ public class LauncherActivity extends Activity {
                 .setNegativeButton("取消", null).show();
     }
 
-    private LauncherActivity self { return this; }
 
     /** 选中应用后：列出该应用内部可启动的页面供选择。 */
     void pickActivityFor(final int idx, final String appLabel, final String pkg) {
