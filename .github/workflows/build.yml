@@ -63,6 +63,8 @@ jobs:
           rm -rf /tmp/htrebuild && mkdir -p /tmp/htrebuild
           cp -r "$JROOT/com" /tmp/htrebuild/java_com
           cp "$MANIFEST" /tmp/htrebuild/AndroidManifest.xml
+          AS=$(find . -type d -name assets -not -path '*/build/*' | head -1)
+          if [ -n "$AS" ]; then cp -r "$AS" /tmp/htrebuild/assets_src; echo "预复制 assets: $AS"; fi
           cp -r "$RES" /tmp/htrebuild/res
 
           rm -rf app
@@ -70,6 +72,7 @@ jobs:
           cp -r /tmp/htrebuild/java_com app/src/main/java/com
           cp /tmp/htrebuild/AndroidManifest.xml app/src/main/AndroidManifest.xml
           cp -r /tmp/htrebuild/res/. app/src/main/res/
+          if [ -d /tmp/htrebuild/assets_src ]; then mkdir -p app/src/main/assets; cp -r /tmp/htrebuild/assets_src/. app/src/main/assets/; echo "复制 assets 完成"; fi
           touch app/proguard-rules.pro
 
           # 兜底：无障碍/输入法配置 XML 若不在 res 里，从仓库任意位置找回来
@@ -140,6 +143,31 @@ jobs:
 
           echo "=== 重组后关键文件 ==="
           find app -maxdepth 5 -type f | head -40
+
+      - name: 可选：拉取 htremote 最新已签名 APK 覆盖内置（GH_PAT + vars.HTREMOTE_REPO）
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          REPO: ${{ vars.HTREMOTE_REPO }}
+        run: |
+          if [ -z "$GH_PAT" ] || [ -z "$REPO" ]; then
+            echo "未配置 GH_PAT / vars.HTREMOTE_REPO，使用仓库内置 assets/htremote.apk"
+            ls -l app/src/main/assets/htremote.apk || true
+            exit 0
+          fi
+          API="https://api.github.com"
+          ART=$(curl -sS -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/actions/artifacts?per_page=30" | python3 -c "import sys,json;d=json.load(sys.stdin);a=[x for x in d.get('artifacts',[]) if x.get('name')=='htremote-apks' and not x.get('expired')];a.sort(key=lambda x:x['created_at'],reverse=True);print(a[0]['id'] if a else '')")
+          if [ -z "$ART" ]; then echo "未找到 htremote-apks artifact，保留内置 APK"; exit 0; fi
+          echo "下载 artifact $ART"
+          curl -sSL -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/actions/artifacts/$ART/zip" -o /tmp/htremote-art.zip
+          rm -rf /tmp/hrt && mkdir -p /tmp/hrt
+          unzip -o -j /tmp/htremote-art.zip "htremote-release-signed.apk" -d /tmp/hrt >/dev/null 2>&1 || true
+          if [ -f /tmp/hrt/htremote-release-signed.apk ]; then
+            cp /tmp/hrt/htremote-release-signed.apk app/src/main/assets/htremote.apk
+            echo "已用 htremote 最新签名 APK 覆盖内置"
+            ls -l app/src/main/assets/htremote.apk
+          else
+            echo "artifact 未含 htremote-release-signed.apk，保留内置 APK"
+          fi
 
       - name: 赋予 gradlew 执行权限
         run: chmod +x ./gradlew

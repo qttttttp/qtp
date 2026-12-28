@@ -1210,14 +1210,14 @@ public class LauncherActivity extends Activity {
             java.io.File f = new java.io.File(getFilesDir(), "htwallpaper.jpg");
             if (!f.isFile()) {
                 runOnUiThread(new Runnable() { public void run() {
-                    try { wallView.setImageDrawable(null); } catch (Throwable ignored) {}
+                    try { wallView.setImageResource(R.drawable.ht_default_wallpaper); } catch (Throwable ignored) {}
                 } });
                 return;
             }
             final android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
             if (bmp == null) {
                 runOnUiThread(new Runnable() { public void run() {
-                    try { wallView.setImageDrawable(null); } catch (Throwable ignored) {}
+                    try { wallView.setImageResource(R.drawable.ht_default_wallpaper); } catch (Throwable ignored) {}
                 } });
                 return;
             }
@@ -1230,7 +1230,7 @@ public class LauncherActivity extends Activity {
                 }
             });
         } catch (Throwable t) {
-            try { wallView.setImageDrawable(null); } catch (Throwable ignored) {}
+            try { wallView.setImageResource(R.drawable.ht_default_wallpaper); } catch (Throwable ignored) {}
         }
     }
 }

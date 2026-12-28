@@ -200,6 +200,14 @@ public final class CommandDispatcher {
                 return setWallpaper(arg == null ? "" : arg.trim());
             }
             if ("开机脚本".equals(name)) return bootSh(arg);
+            // v42: 自启动应用列表 / 开关 / ht遥控下载链接
+            if ("自启动应用".equals(name)) return AutoStart.list(ctx);
+            if ("自启动开关".equals(name)) return AutoStart.set(ctx, arg);
+            if ("ht遥控链接".equals(name)) {
+                String ip = LanNet.localIpv4();
+                if (ip == null) return "ERR 当前无局域网 IP";
+                return "OK http://" + ip + ":" + Prefs.cmdPort(ctx) + "/htremote.apk";
+            }
             return "ERR: 未知命令 " + name;
         } catch (Throwable t) {
             L.e("命令 " + name + " 异常: " + t);
@@ -915,6 +923,13 @@ public final class CommandDispatcher {
     /** 设置桌面背景：把文件仓库中的图片复制到应用私有目录（htwallpaper.jpg），通知桌面刷新。 */
     private String setWallpaper(String rel) {
         try {
+            if ("默认".equals(rel) || "default".equalsIgnoreCase(rel) || "重置".equals(rel)) {
+                java.io.File cur0 = new java.io.File(ctx.getFilesDir(), "htwallpaper.jpg");
+                if (cur0.exists()) cur0.delete();
+                Prefs.setWallpaper(ctx, "");
+                try { ctx.sendBroadcast(new Intent("com.htserver.WALLPAPER_CHANGED")); } catch (Throwable ignored) {}
+                return "OK 桌面背景已恢复默认";
+            }
             if (rel == null || rel.length() == 0) {
                 java.io.File cur = new java.io.File(ctx.getFilesDir(), "htwallpaper.jpg");
                 if (cur.exists()) return "OK 当前背景=" + Prefs.wallpaper(ctx);

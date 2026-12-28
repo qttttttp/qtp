@@ -378,6 +378,16 @@ public class MainActivity extends Activity {
         deskRow.addView(setHomeBtn, cell());
         root.addView(deskRow, rowFull());
 
+        // 5.2) 下载 ht遥控：本地生成二维码，扫码直接下载内置 APK
+        LinearLayout qrRow = row();
+        Button qrBtn = mkBtn();
+        qrBtn.setText("下载 ht遥控（二维码）");
+        qrBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showHtRemoteQr(); }
+        });
+        qrRow.addView(qrBtn, cell());
+        root.addView(qrRow, rowFull());
+
         // 6) 日志区（占满剩余高度）
         log = new TextView(this);
         log.setTextSize(11);
@@ -1141,6 +1151,37 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
         p.setMargins(ml, mt, mr, mb);
         return p;
+    }
+
+    /** 生成下载 ht遥控 的二维码（手机扫码 -> http://<本机IP>:<端口>/htremote.apk）。 */
+    private void showHtRemoteQr() {
+        String ip = LanNet.localIpv4();
+        if (ip == null) { toast("当前没有局域网 IP，无法生成下载地址"); return; }
+        int port = Prefs.cmdPort(this);
+        final String url = "http://" + ip + ":" + port + "/htremote.apk";
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(12), dp(10), dp(12), dp(6));
+        try {
+            QrCode qr = QrCode.encode(url);
+            android.widget.ImageView iv = new android.widget.ImageView(this);
+            iv.setImageBitmap(qr.toBitmap(dp(260), 3, 0xFF000000, 0xFFFFFFFF));
+            box.addView(iv, new LinearLayout.LayoutParams(dp(260), dp(260)));
+        } catch (Throwable t) {
+            TextView err = new TextView(this);
+            err.setText("二维码生成失败：" + t);
+            box.addView(err);
+        }
+        TextView tv = new TextView(this);
+        tv.setText("手机扫码下载「ht遥控」" + (char)10 + url + (char)10 + (char)10 + "手机需与电视在同一局域网");
+        tv.setTextColor(0xFFE8EDF5);
+        tv.setTextSize(12);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextIsSelectable(true);
+        box.addView(tv);
+        new AlertDialog.Builder(this).setTitle("下载 ht遥控").setView(box)
+                .setPositiveButton("关闭", null).show();
     }
 
     /** 设置成系统桌面：打开「主屏幕」选择页，并把本应用的 ht 桌面设为默认 HOME。 */

@@ -52,6 +52,20 @@ public final class CmdServer extends TinyHttpServer {
         if (imgRouter != null && isImageRequest(method, path)) {
             return imgRouter.handle(method, path, params, body);
         }
+        // v42: 内置 ht遥控 APK 下载（二维码扫码走这里）
+        if ("GET".equalsIgnoreCase(method) && ("/htremote.apk".equals(path) || "/download/htremote".equals(path))) {
+            byte[] apk = null;
+            try {
+                java.io.InputStream in = dispatcher.ctx().getAssets().open("htremote.apk");
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[16384]; int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                in.close();
+                apk = bo.toByteArray();
+            } catch (Throwable t) { L.w("读取内置 htremote.apk 失败: " + t); }
+            if (apk == null || apk.length == 0) return Response.text(404, "未内置 htremote.apk");
+            return Response.raw(200, "application/vnd.android.package-archive", apk);
+        }
         // 目录列表（懒加载：客户端点开某个目录才请求这一层，避免全盘扫描）
         if ("GET".equalsIgnoreCase(method) && "/f/list".equals(path)) {
             if (files == null) return Response.text(503, "no file manager");
