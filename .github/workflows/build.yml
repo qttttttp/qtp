@@ -9,10 +9,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
+    if: !(startsWith(github.ref, 'refs/tags/') && github.actor == 'github-actions[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -225,3 +226,53 @@ jobs:
             app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
+
+      # 自动生成版本 tag：推 main/master 时自动生成并推送 v 标签；手推 v* 标签则沿用
+      - name: 生成发行版标签
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=""
+          case "${GITHUB_REF}" in
+            refs/tags/*)
+              TAG="${GITHUB_REF#refs/tags/}"
+              echo "使用手动标签：$TAG"
+              ;;
+            refs/heads/*)
+              if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+                git fetch --tags --force >/dev/null 2>&1 || true
+                LAST=$(git tag -l 'v*' | sort -V | tail -1)
+                if [ -z "$LAST" ]; then
+                  TAG="v1.0.0"
+                else
+                  base="${LAST#v}"
+                  IFS=. read -r A B C <<< "$base"
+                  C=$(( ${C:-0} + 1 ))
+                  TAG="v${A:-1}.${B:-0}.${C}"
+                fi
+                git config user.name "github-actions[bot]"
+                git config user.email "github-actions[bot]@users.noreply.github.com"
+                git tag "$TAG"
+                git push origin "$TAG"
+                echo "自动生成标签：$TAG"
+              fi
+              ;;
+          esac
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      # 创建 GitHub Release（发行版），附上已签名 APK
+      - name: 创建发行版
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${TAG}"
+          APK1="app/build/outputs/apk/release/ht-server-release-signed.apk"
+          APK2="app/build/outputs/apk/release/app-release-unsigned.apk"
+          echo "创建发行版 $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK1" "$APK2" --clobber
+          else
+            gh release create "$TAG" "$APK1" "$APK2" --title "ht-server $TAG" --generate-notes
+          fi
+          gh release view "$TAG"
