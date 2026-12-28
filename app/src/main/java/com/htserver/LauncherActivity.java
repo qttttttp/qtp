@@ -32,9 +32,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.List;
 
 /** ht 桌面（参考 OneTV 首页）：无可折叠时钟架，右上角圆形控制按钮；主体为可滚动的大图标网格；上滑弹出应用抽屉。 */
@@ -61,6 +63,7 @@ public class LauncherActivity extends Activity {
     float downY;
     boolean dragging;
     boolean autoDone = false;
+    TextView clockTv, dateTv;
     final android.content.BroadcastReceiver wpReceiver = new android.content.BroadcastReceiver() {
         @Override
         public void onReceive(android.content.Context c, android.content.Intent i) {
@@ -90,6 +93,7 @@ public class LauncherActivity extends Activity {
         buildUi();
         enterImmersive();
         ui.postDelayed(autoRunRunnable, 800L);
+        ui.post(clockRunnable);
     }
 
     private void enterImmersive() {
@@ -129,6 +133,7 @@ public class LauncherActivity extends Activity {
     protected void onDestroy() {
         try { unregisterReceiver(wpReceiver); } catch (Throwable ignored) {}
         ui.removeCallbacks(autoRunRunnable);
+        ui.removeCallbacks(clockRunnable);
         super.onDestroy();
     }
 
@@ -153,6 +158,19 @@ public class LauncherActivity extends Activity {
         }
     };
 
+    final Runnable clockRunnable = new Runnable() {
+        public void run() {
+            updateClock();
+            ui.postDelayed(this, 30000L);
+        }
+    };
+
+    void updateClock() {
+        Date now = new Date();
+        if (clockTv != null) clockTv.setText(new SimpleDateFormat("HH:mm").format(now));
+        if (dateTv != null) dateTv.setText(new SimpleDateFormat("M月d日 EEEE").format(now));
+    }
+
     // ------------------------------------------------------------ UI
 
     void buildUi() {
@@ -172,11 +190,39 @@ public class LauncherActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
 
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(28), dp(30), dp(28), dp(30));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setGravity(Gravity.CENTER);
+        header.setPadding(0, 0, 0, dp(18));
+
+        clockTv = new TextView(this);
+        clockTv.setTextColor(0xFFFFFFFF);
+        clockTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 68);
+        clockTv.setGravity(Gravity.CENTER);
+        clockTv.setShadowLayer(8f, 0f, 3f, 0xAA000000);
+
+        dateTv = new TextView(this);
+        dateTv.setTextColor(0xFFB6C2D4);
+        dateTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        dateTv.setGravity(Gravity.CENTER);
+        dateTv.setPadding(0, dp(4), 0, 0);
+
+        header.addView(clockTv);
+        header.addView(dateTv);
+        content.addView(header, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setPadding(dp(28), dp(30), dp(28), dp(30));
-        scroll.addView(grid, new FrameLayout.LayoutParams(
+        content.addView(grid, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        scroll.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        updateClock();
 
         FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);

@@ -10,6 +10,7 @@ public class PanelActivity extends MainActivity {
 
     @Override
     protected void onCreate(Bundle b) {
+        try { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); } catch (Throwable ignored) {}
         super.onCreate(b);
         try {
             Window w = getWindow();
