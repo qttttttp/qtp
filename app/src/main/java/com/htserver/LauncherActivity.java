@@ -64,6 +64,9 @@ public class LauncherActivity extends Activity {
     boolean dragging;
     boolean autoDone = false;
     TextView clockTv, dateTv;
+    Button ctrlBtn, dServerBtn, dCloseBtn;
+    final List<View> tileBtns = new ArrayList<View>();
+    final List<View> drawerCells = new ArrayList<View>();
     final android.content.BroadcastReceiver wpReceiver = new android.content.BroadcastReceiver() {
         @Override
         public void onReceive(android.content.Context c, android.content.Intent i) {
@@ -262,6 +265,7 @@ public class LauncherActivity extends Activity {
 
         // 右上角圆形控制按钮（参考 OneTV controlButton）
         Button ctrl = new Button(this);
+        ctrlBtn = ctrl;
         ctrl.setText("≡");
         ctrl.setTextColor(0xFFFFFFFF);
         ctrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
@@ -298,10 +302,12 @@ public class LauncherActivity extends Activity {
         dTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         dTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Button dServer = smallBtn("ht-server");
+        dServerBtn = dServer;
         dServer.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { startActivity(new Intent(LauncherActivity.this, PanelActivity.class)); }
         });
         Button dClose = smallBtn("关闭");
+        dCloseBtn = dClose;
         dClose.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { closeDrawer(); } });
         LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
         dbp.leftMargin = dp(8);
@@ -346,8 +352,155 @@ public class LauncherActivity extends Activity {
         return super.dispatchTouchEvent(e);
     }
 
+    /** 遥控器方向键：按几何位置在可操作控件之间移焦点；确认键=click。 */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        int kc = e.getKeyCode();
+        boolean isDpad = kc == android.view.KeyEvent.KEYCODE_DPAD_UP
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                || kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                || kc == android.view.KeyEvent.KEYCODE_ENTER;
+        if (!isDpad) return super.dispatchKeyEvent(e);
+        if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            View cf = getCurrentFocus();
+            if (cf instanceof EditText) return super.dispatchKeyEvent(e);
+            try { if (moveFocusByKey(kc)) return true; } catch (Throwable ignored) {}
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    boolean inDrawerCells(View v) {
+        if (v == null) return false;
+        for (int i = 0; i < drawerCells.size(); i++) if (drawerCells.get(i) == v) return true;
+        return false;
+    }
+
+    boolean moveFocusByKey(int kc) {
+        boolean drawerOpen = drawer != null && drawer.getVisibility() == View.VISIBLE;
+        View cf = getCurrentFocus();
+        List<View> vis = new ArrayList<View>();
+        if (drawerOpen) {
+            boolean cellNav = inDrawerCells(cf);
+            if (!(cellNav && kc == android.view.KeyEvent.KEYCODE_DPAD_UP)) {
+                if (dServerBtn != null && dServerBtn.isShown()) vis.add(dServerBtn);
+                if (dCloseBtn != null && dCloseBtn.isShown()) vis.add(dCloseBtn);
+            }
+            for (int i = 0; i < drawerCells.size(); i++) {
+                View v = drawerCells.get(i);
+                if (v.getVisibility() == View.VISIBLE && v.isShown()) vis.add(v);
+            }
+        } else {
+            if (ctrlBtn != null && ctrlBtn.isShown()) vis.add(ctrlBtn);
+            for (int i = 0; i < tileBtns.size(); i++) {
+                View v = tileBtns.get(i);
+                if (v.getVisibility() == View.VISIBLE && v.isShown()) vis.add(v);
+            }
+        }
+        if (vis.size() == 0) return false;
+        int wi = -1;
+        for (int i = 0; i < vis.size(); i++) if (vis.get(i) == cf) { wi = i; break; }
+        if (kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER || kc == android.view.KeyEvent.KEYCODE_ENTER) {
+            if (wi < 0) {
+                if (drawerOpen && drawerCells.size() > 0) drawerCells.get(0).requestFocus();
+                else if (!drawerOpen && tileBtns.size() > 0) tileBtns.get(0).requestFocus();
+                return true;
+            }
+            vis.get(wi).performClick();
+            return true;
+        }
+        if (wi < 0) {
+            View t = null;
+            if (drawerOpen && drawerCells.size() > 0) t = drawerCells.get(0);
+            else if (!drawerOpen && tileBtns.size() > 0) t = tileBtns.get(0);
+            if (t != null) { t.requestFocus(); showFocused(drawerOpen, t); }
+            return true;
+        }
+        View cur = vis.get(wi);
+        int[] cl = new int[2]; cur.getLocationOnScreen(cl);
+        int ccx = cl[0] + cur.getWidth() / 2;
+        int ccy = cl[1] + cur.getHeight() / 2;
+        int best = -1;
+        double bestScore = Double.MAX_VALUE;
+        for (int i = 0; i < vis.size(); i++) {
+            if (i == wi) continue;
+            View b = vis.get(i);
+            int[] l = new int[2]; b.getLocationOnScreen(l);
+            int bx = l[0] + b.getWidth() / 2;
+            int by = l[1] + b.getHeight() / 2;
+            int dx = bx - ccx, dy = by - ccy;
+            boolean ok = false;
+            double primary = 0, secondary = 0;
+            if (kc == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                ok = dx > 20 && Math.abs(dy) < Math.abs(dx) * 2;
+                primary = dx; secondary = Math.abs(dy);
+            } else if (kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
+                ok = dx < -20 && Math.abs(dy) < Math.abs(dx) * 2;
+                primary = -dx; secondary = Math.abs(dy);
+            } else if (kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                ok = dy > 15 && Math.abs(dx) < Math.abs(dy) * 3;
+                primary = dy; secondary = Math.abs(dx);
+            } else if (kc == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+                ok = dy < -15 && Math.abs(dx) < Math.abs(dy) * 3;
+                primary = -dy; secondary = Math.abs(dx);
+            }
+            if (!ok) continue;
+            double score = primary + secondary * 0.5;
+            if (score < bestScore) { bestScore = score; best = i; }
+        }
+        if (best < 0) {
+            if (drawerOpen) {
+                if (kc == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+                    if (drawerScroll != null && drawerScroll.getScrollY() <= 0) closeDrawer();
+                    else if (drawerScroll != null) drawerScroll.scrollTo(0, Math.max(0, drawerScroll.getScrollY() - dp(140)));
+                    return true;
+                }
+                if (kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                    if (drawerScroll != null) drawerScroll.scrollTo(0, drawerScroll.getScrollY() + dp(140));
+                    return true;
+                }
+                return true;
+            }
+            if (kc == android.view.KeyEvent.KEYCODE_DPAD_UP && ctrlBtn != null) {
+                ctrlBtn.requestFocus();
+                return true;
+            }
+            return true;
+        }
+        View target = vis.get(best);
+        target.requestFocus();
+        showFocused(drawerOpen, target);
+        return true;
+    }
+
+    void showFocused(boolean drawerOpen, View target) {
+        try {
+            if (drawerOpen && drawerScroll != null) scrollToShow(drawerScroll, target, 24);
+            else if (scroll != null) scrollToShow(scroll, target, 40);
+        } catch (Throwable ignored) {}
+    }
+
+    void scrollToShow(ScrollView sc, View target, int marginDp) {
+        int top = 0;
+        View c = target;
+        while (c != null && c != sc) {
+            top += c.getTop();
+            android.view.ViewParent pp = c.getParent();
+            c = (pp instanceof View) ? (View) pp : null;
+        }
+        int m = dp(marginDp);
+        int vh = sc.getHeight();
+        int want = sc.getScrollY();
+        if (top - m < want) want = top - m;
+        if (top + target.getHeight() + m > want + vh) want = top + target.getHeight() + m - vh;
+        if (want < 0) want = 0;
+        sc.scrollTo(0, want);
+    }
+
     void renderTiles() {
         grid.removeAllViews();
+        tileBtns.clear();
         List<View> all = new ArrayList<View>();
         for (int i = 0; i < tiles.size(); i++) {
             final int idx = i;
@@ -358,12 +511,14 @@ public class LauncherActivity extends Activity {
                 public boolean onLongClick(View v) { tileMenu(idx); return true; }
             });
             all.add(b);
+            tileBtns.add(b);
         }
         Button add = plainTileBtn("＋", true, 30);
         add.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { pickAppFor(-1); }
         });
         all.add(add);
+        tileBtns.add(add);
 
         int n = all.size();
         int rows = (n + cols - 1) / cols;
@@ -450,18 +605,47 @@ public class LauncherActivity extends Activity {
 
     void showControlMenu() {
         final String[] items = {"ht-server 面板", "全部应用", "新增桌面按钮", "重新加载桌面",
-                "网络设置", "信号源", "打开安卓系统设置"};
+                "网络设置（原生）", "信号源", "打开安卓原生设置"};
         new AlertDialog.Builder(this).setTitle("ht 桌面").setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) startActivity(new Intent(LauncherActivity.this, PanelActivity.class));
                 else if (w == 1) openDrawer();
                 else if (w == 2) pickAppFor(-1);
                 else if (w == 3) renderTiles();
-                else if (w == 4) openSys(android.provider.Settings.ACTION_WIFI_SETTINGS, "网络设置");
+                else if (w == 4) openNativeWifi();
                 else if (w == 5) openInputSource();
-                else openSys(android.provider.Settings.ACTION_SETTINGS, "系统设置");
+                else openNativeSettings();
             }
         }).setNegativeButton("取消", null).show();
+    }
+
+    /** 启显式组件（存在才启动），成功返回 true。 */
+    boolean tryComp(String pkg, String cls) {
+        try {
+            Intent i = new Intent();
+            i.setComponent(new ComponentName(pkg, cls));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return true;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 打开 AOSP 原生设置（com.android.settings / compose tv settings），不用厂改设置走兜底。 */
+    void openNativeSettings() {
+        if (tryComp("com.android.settings", "com.android.settings.Settings")) return;
+        if (tryComp("com.android.tv.settings", "com.android.tv.settings.MainSettings")) return;
+        if (tryComp("com.android.tv.settings", "com.android.tv.settings.settings.MainSettings")) return;
+        if (tryComp("com.android.settings", "com.android.settings.SubSettings")) return;
+        toast("本机未安装原生设置(com.android.settings)，已回退系统设置");
+        openSys(android.provider.Settings.ACTION_SETTINGS, "系统设置");
+    }
+
+    /** 原生 WiFi 设置页；找不到再回退 ACTION_WIFI_SETTINGS。 */
+    void openNativeWifi() {
+        if (tryComp("com.android.settings", "com.android.settings.wifi.WifiSettings")) return;
+        if (tryComp("com.android.tv.settings", "com.android.tv.settings.network.NetworkActivity")) return;
+        if (tryComp("com.android.tv.settings", "com.android.tv.settings.network.NetworkListActivity")) return;
+        openSys(android.provider.Settings.ACTION_WIFI_SETTINGS, "网络设置");
     }
 
     void openSys(String action, String name) {
@@ -482,14 +666,8 @@ public class LauncherActivity extends Activity {
 
     /** 信号源：先试电视设置入口，再试常见输入源 action，都不行回退系统设置。 */
     void openInputSource() {
-        try {
-            Intent i = new Intent(Intent.ACTION_MAIN);
-            i.addCategory(Intent.CATEGORY_LAUNCHER);
-            i.setPackage("com.android.tv.settings");
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-            return;
-        } catch (Throwable ignored) {}
+        if (tryComp("com.android.tv.settings", "com.android.tv.settings.inputs.InputsActivity")) return;
+        if (tryComp("com.android.tv.settings", "com.android.tv.settings.device.input.InputsActivity")) return;
         String[] acts = {"android.settings.TV_INPUT_SETTINGS", "com.android.tv.settings.INPUTS", "android.intent.action.INPUT_SOURCE"};
         for (int k = 0; k < acts.length; k++) {
             try {
@@ -499,7 +677,7 @@ public class LauncherActivity extends Activity {
                 return;
             } catch (Throwable ignored) {}
         }
-        openSys(android.provider.Settings.ACTION_SETTINGS, "信号源");
+        openNativeSettings();
     }
 
     // ------------------------------------------------------------ 抽屉
@@ -509,10 +687,17 @@ public class LauncherActivity extends Activity {
         drawer.setVisibility(View.VISIBLE);
         drawer.bringToFront();
         try { if (drawerScroll != null) drawerScroll.scrollTo(0, 0); } catch (Throwable ignored) {}
+        drawer.post(new Runnable() { public void run() {
+            try {
+                if (drawerCells.size() > 0) drawerCells.get(0).requestFocus();
+                else if (dCloseBtn != null) dCloseBtn.requestFocus();
+            } catch (Throwable ignored) {}
+        } });
     }
 
     void closeDrawer() {
         if (drawer != null) drawer.setVisibility(View.GONE);
+        try { if (tileBtns.size() > 0) tileBtns.get(0).requestFocus(); } catch (Throwable ignored) {}
     }
 
     void fillDrawer() {
@@ -548,6 +733,7 @@ public class LauncherActivity extends Activity {
                     b.setOnLongClickListener(new View.OnLongClickListener() {
                         public boolean onLongClick(View v) { addTileByApp(label, pkg, act); return true; }
                     });
+                    drawerCells.add(b);
                     row.addView(b, cp);
                 } else {
                     row.addView(new View(this), cp);
@@ -555,6 +741,7 @@ public class LauncherActivity extends Activity {
             }
             box.addView(row);
         }
+        drawerCells.clear();
         drawerScroll.removeAllViews();
         drawerScroll.addView(box);
     }
@@ -645,7 +832,8 @@ public class LauncherActivity extends Activity {
         final EditText et = new EditText(this);
         et.setSingleLine(true);
         et.setText(t.name == null ? "" : t.name);
-        new AlertDialog.Builder(this).setTitle("修改按钮名称").setView(et)
+        enableEditOnClick(et);
+        AlertDialog rdlg = new AlertDialog.Builder(this).setTitle("修改按钮名称").setView(et)
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         String s = et.getText().toString().trim();
@@ -655,6 +843,34 @@ public class LauncherActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null).show();
+        hideImeUntilClick(rdlg);
+    }
+
+    /** 输入框初始不给输入法焦点；点击后才聚焦并弹输入法。 */
+    void enableEditOnClick(final EditText et) {
+        et.setClickable(true);
+        et.setFocusable(false);
+        et.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                et.setFocusable(true);
+                et.setFocusableInTouchMode(true);
+                et.requestFocus();
+                try {
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(et, 0);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    /** 弹窗出现时不自动弹出输入法。 */
+    void hideImeUntilClick(AlertDialog dlg) {
+        try {
+            if (dlg != null && dlg.getWindow() != null) {
+                dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            }
+        } catch (Throwable ignored) {}
     }
 
     /** 选应用：筛选框 + 多列（图标+名称），第三方在前、系统在后；选中后列出该应用的内部可启动页面。 */
@@ -669,6 +885,7 @@ public class LauncherActivity extends Activity {
         filter.setHint("输入名称筛选…");
         filter.setTextColor(0xFFE8EDF5);
         filter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        enableEditOnClick(filter);
 
         final int pcols = 4;
         final int cellH = dp(96);
@@ -739,8 +956,9 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, (int) (sh * 0.55)));
 
         refill.run();
-        new AlertDialog.Builder(this).setTitle("选择应用（第三方在前）").setView(root2)
+        AlertDialog adlg = new AlertDialog.Builder(this).setTitle("选择应用（第三方在前）").setView(root2)
                 .setNegativeButton("取消", null).show();
+        hideImeUntilClick(adlg);
     }
 
 
@@ -748,10 +966,6 @@ public class LauncherActivity extends Activity {
     void pickActivityFor(final int idx, final String appLabel, final String pkg) {
         final List<ActivityInfo> acts = loadAppActivities(pkg);
         if (acts.isEmpty()) { toast("该应用没有可启动页面"); return; }
-        if (acts.size() == 1) {
-            applyAppChoice(idx, appLabel, pkg, acts.get(0).name);
-            return;
-        }
         final String[] items = new String[acts.size()];
         for (int i = 0; i < acts.size(); i++) {
             String shortName = acts.get(i).name;
@@ -784,24 +998,27 @@ public class LauncherActivity extends Activity {
 
     List<ActivityInfo> loadAppActivities(String pkg) {
         List<ActivityInfo> out = new ArrayList<ActivityInfo>();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
         try {
             Intent main = new Intent(Intent.ACTION_MAIN);
             main.addCategory(Intent.CATEGORY_LAUNCHER);
             main.setPackage(pkg);
             List<ResolveInfo> ris = getPackageManager().queryIntentActivities(main, 0);
-            for (int i = 0; i < ris.size(); i++) out.add(ris.get(i).activityInfo);
+            for (int i = 0; i < ris.size(); i++) {
+                ActivityInfo ai = ris.get(i).activityInfo;
+                if (ai != null && seen.add(ai.name)) out.add(ai);
+            }
         } catch (Throwable ignored) {}
-        if (out.isEmpty()) {
-            try {
-                PackageInfo pi = getPackageManager().getPackageInfo(pkg, PackageManager.GET_ACTIVITIES);
-                if (pi.activities != null) {
-                    for (int i = 0; i < pi.activities.length; i++) {
-                        ActivityInfo ai = pi.activities[i];
-                        if (ai.exported) out.add(ai);
-                    }
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(pkg, PackageManager.GET_ACTIVITIES);
+            if (pi.activities != null) {
+                for (int i = 0; i < pi.activities.length; i++) {
+                    ActivityInfo ai = pi.activities[i];
+                    if (ai == null || !ai.exported) continue;
+                    if (seen.add(ai.name)) out.add(ai);
                 }
-            } catch (Throwable ignored) {}
-        }
+            }
+        } catch (Throwable ignored) {}
         return out;
     }
 

@@ -204,10 +204,13 @@ public final class FileManager {
         File[] ch = dir.listFiles();
         java.util.List<String> items = new java.util.ArrayList<String>();
         if (ch != null) {
+            // mtimeSort applied: 目录在前 → 修改时间新→旧 → 名字
             java.util.Arrays.sort(ch, new java.util.Comparator<File>() {
                 public int compare(File a, File b) {
                     boolean da = a.isDirectory(), db = b.isDirectory();
                     if (da != db) return da ? -1 : 1;
+                    long ta = a.lastModified(), tb = b.lastModified();
+                    if (ta != tb) return ta > tb ? -1 : 1;
                     return a.getName().compareToIgnoreCase(b.getName());
                 }
             });
