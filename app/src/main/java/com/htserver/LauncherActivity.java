@@ -328,19 +328,7 @@ public class LauncherActivity extends Activity {
         dTitle.setTextColor(0xFFFFFFFF);
         dTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         dTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button dServer = smallBtn("ht-server");
-        dServerBtn = dServer;
-        dServer.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { startActivity(new Intent(LauncherActivity.this, PanelActivity.class)); }
-        });
-        Button dClose = smallBtn("关闭");
-        dCloseBtn = dClose;
-        dClose.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { closeDrawer(); } });
-        LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
-        dbp.leftMargin = dp(8);
         dHead.addView(dTitle);
-        dHead.addView(dServer, dbp);
-        dHead.addView(dClose, dbp);
         drawer.addView(dHead, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -368,11 +356,15 @@ public class LauncherActivity extends Activity {
             downY = e.getY();
             dragging = false;
         } else if (a == MotionEvent.ACTION_MOVE) {
-            if (downY - e.getY() > dp(80)) dragging = true;
+            if (downY - e.getY() > dp(70)) dragging = true;
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-            if (dragging && downY - e.getY() > dp(110)) {
-                if (!drawerOpen) openDrawer();
-                else if (drawerScroll != null && drawerScroll.getScrollY() <= 0) closeDrawer();
+            boolean upSwipe = dragging && (downY - e.getY() > dp(110));
+            if (upSwipe) {
+                if (!drawerOpen) {
+                    openDrawer();
+                } else if (drawerScroll != null && drawerScroll.getScrollY() <= 2) {
+                    closeDrawer();
+                }
             }
             dragging = false;
         }

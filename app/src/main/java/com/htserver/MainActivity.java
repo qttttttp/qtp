@@ -177,9 +177,7 @@ public class MainActivity extends Activity {
         int pad = dp(8);
         root.setPadding(pad, pad, pad, pad);
 
-        // 1) 状态与授权：引擎 / 无障碍 / 截屏（三等分）
-        //    「投影保活」开关已移除：投影固定会话保活，不再有「截完即停」模式，
-        //    少一个开关、少一行按钮，把高度让给日志区。
+        // 1) 状态与授权：引擎 / 无障碍 / 截屏（每行三个按钮）
         LinearLayout auth = row();
         modeBtn = mkBtn();
         modeBtn.setOnClickListener(new View.OnClickListener() {
@@ -203,7 +201,7 @@ public class MainActivity extends Activity {
         auth.addView(captureBtn, cell());
         root.addView(auth, rowFull());
 
-        // 2) 输入：输入法 / 通道 / 广播协议（三等分）
+        // 2) 输入：输入法 / 通道 / 广播协议
         LinearLayout imeRow = row();
         imeBtn = mkBtn();
         imeBtn.setOnClickListener(new View.OnClickListener() {
@@ -236,7 +234,8 @@ public class MainActivity extends Activity {
         imeRow.addView(channelBtn, cell());
         imeRow.addView(extImeBtn, cell());
         root.addView(imeRow, rowFull());
-        // 2.1) 投屏（DLNA 接收）：开关 / 地址
+
+        // 3) 投屏 / 投屏名称 / 拔电关机（菜单：拔电关机、插电开机、恢复）
         LinearLayout dlnaRow = row();
         dlnaBtn = mkBtn();
         dlnaBtn.setOnClickListener(new View.OnClickListener() {
@@ -249,104 +248,82 @@ public class MainActivity extends Activity {
                 toast(nv ? "投屏接收已开启" : "投屏接收已关闭");
             }
         });
-        Button dlnaAddrBtn = mkBtn();
-        dlnaAddrBtn.setText("投屏地址");
-        dlnaAddrBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                HtService svc = HtService.get();
-                DmServer dm = svc == null ? null : svc.dlna();
-                String txt;
-                if (dm == null || !dm.isAlive()) {
-                    txt = "投屏未运行（先点左边开启）";
-                } else {
-                    txt = "http://" + dm.ip() + ":" + dm.port() + "/description.xml";
-                    try {
-                        android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                                getSystemService(CLIPBOARD_SERVICE);
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("dlna", txt));
-                    } catch (Throwable ignored) {}
-                }
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("DLNA 投屏接收")
-                        .setMessage(txt + "\n\n在手机/电脑的「投屏 / 播放到」列表里选「"
-                                + Prefs.dlnaName(MainActivity.this)
-                                + "」，收到的网络地址会直接交给已配置的播放器打开。")
-                        .setPositiveButton("知道了", null)
-                        .show();
-            }
+        Button dlnaNameBtn = mkBtn();
+        dlnaNameBtn.setText("投屏名称");
+        dlnaNameBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showDlnaNameDialog(); }
+        });
+        chargeOffBtn = mkBtn();
+        chargeOffBtn.setText("拔电关机");
+        chargeOffBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showChargeMenu(); }
         });
         dlnaRow.addView(dlnaBtn, cell());
-        dlnaRow.addView(dlnaAddrBtn, cell());
-
-        // 插电自动开机（开关）+ 恢复原状（独立按钮）
-        //  旧版把「长按恢复」做成按钮下发 8sp 小字，和同行其它按钮高度不齐；
-        //  改成两个等宽按钮，跟「投屏 / 投屏地址」一行四个、高度一致。
-        chargeBtn = mkBtn();
-        chargeBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                boolean on = ChargeBoot.isOn();
-                String r = ChargeBoot.set(!on);
-                refresh();
-                toast(r);
-            }
-        });
-        Button chargeRestoreBtn = mkBtn();
-        chargeRestoreBtn.setText("恢复");
-        chargeRestoreBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                String r = ChargeBoot.restore();
-                refresh();
-                toast(r);
-            }
-        });
-        dlnaRow.addView(chargeBtn, cell());
-        dlnaRow.addView(chargeRestoreBtn, cell());
-        // 拔电延时关机：插电时监测，拔电 5 分钟后提示关机（可取消）
-        chargeOffBtn = mkBtn();
-        chargeOffBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                boolean on = ChargeTimer.enabled(MainActivity.this);
-                ChargeTimer.setEnabled(MainActivity.this, !on);
-                refresh();
-                toast(!on ? "拔电关机已开" : "拔电关机已关");
-            }
-        });
+        dlnaRow.addView(dlnaNameBtn, cell());
         dlnaRow.addView(chargeOffBtn, cell());
         root.addView(dlnaRow, rowFull());
 
-        // 3) 端口：命令 / 图片 / 保存（三等分）
-        //    两个端口填相同数字 = 单端口模式（命令与图片共用一条连接、一个监听端口），
-        //    适合路由器/防火墙只放行一个端口，或想少记一个端口的场景。
-        LinearLayout ports = row();
-        cmdPortEt = new EditText(this);
-        cmdPortEt.setInputType(InputType.TYPE_CLASS_NUMBER);
-        cmdPortEt.setHint("命令端口");
-        cmdPortEt.setGravity(Gravity.CENTER);
-        cmdPortEt.setTextSize(13);
-        cmdPortEt.setText(String.valueOf(Prefs.cmdPort(this)));
-        // 图片端口已并入命令端口（单端口化），不再单独输入
-        Button save = mkBtn();
-        save.setText("保存端口");
-        save.setOnClickListener(new View.OnClickListener() {
+        // 4) 桌面模式 / 设为系统桌面 / 下载 ht遥控（二维码）
+        LinearLayout deskRow = row();
+        deskModeBtn = mkBtn();
+        deskModeBtn.setText("启动桌面模式");
+        deskModeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
+                if (LauncherActivity.isAlive()) {
+                    LauncherActivity.closeDesk();
+                    toast("已关闭桌面模式");
+                    refresh();
+                    return;
+                }
                 try {
-                    int cp = Integer.parseInt(cmdPortEt.getText().toString().trim());
-                    if (cp < 1 || cp > 65535) throw new NumberFormatException();
-                    Prefs.setPorts(MainActivity.this, cp, cp);
-                    if (HtService.instance != null) HtService.instance.restartServers();
-                    else HtService.start(MainActivity.this);
-                    toast("端口已保存：命令与图片共用 " + cp);
-                } catch (Exception e) {
-                    toast("端口号无效（1-65535）");
+                    startActivity(new Intent(MainActivity.this, LauncherActivity.class));
+                } catch (Throwable t) {
+                    toast("无法启动桌面模式：" + t);
                 }
             }
         });
-        ports.addView(cmdPortEt, cell());
+        Button setHomeBtn = mkBtn();
+        setHomeBtn.setText("设置成系统桌面");
+        setHomeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openHomeSettings(); }
+        });
+        Button qrBtn = mkBtn();
+        qrBtn.setText("下载 ht遥控（二维码）");
+        qrBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showHtRemoteQr(); }
+        });
+        deskRow.addView(deskModeBtn, cell());
+        deskRow.addView(setHomeBtn, cell());
+        deskRow.addView(qrBtn, cell());
+        root.addView(deskRow, rowFull());
 
-        ports.addView(save, cell());
-        root.addView(ports, rowFull());
+        // 5) 权限 / 复制日志 / 清除日志
+        LinearLayout bottom = row();
+        Button permBtn = mkBtn();
+        permBtn.setText("权限/自启动");
+        permBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showPermMenu(); }
+        });
+        Button copyLogBtn = mkBtn();
+        copyLogBtn.setText("复制日志");
+        copyLogBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { copyLogs(); }
+        });
+        Button clearLogBtn = mkBtn();
+        clearLogBtn.setText("清除日志");
+        clearLogBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                L.clear();
+                refresh();
+                toast("日志已清除");
+            }
+        });
+        bottom.addView(permBtn, cell());
+        bottom.addView(copyLogBtn, cell());
+        bottom.addView(clearLogBtn, cell());
+        root.addView(bottom, rowFull());
 
-        // 4) 运维：重新检测 / 重启服务 / 停止服务（三等分）
+        // 6) 运维：重新检测 / 重启服务 / 停止服务
         LinearLayout ops = row();
         Button detect = mkBtn();
         detect.setText("重新检测");
@@ -374,69 +351,34 @@ public class MainActivity extends Activity {
         ops.addView(stop, cell());
         root.addView(ops, rowFull());
 
-        // 5) 底栏：权限设置 / 复制日志 / 清除日志（三等分）
-        LinearLayout bottom = row();
-        Button permBtn = mkBtn();
-        permBtn.setText("权限/自启动");
-        permBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showPermMenu(); }
-        });
-        Button copyLogBtn = mkBtn();
-        copyLogBtn.setText("复制日志");
-        copyLogBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { copyLogs(); }
-        });
-        Button clearLogBtn = mkBtn();
-        clearLogBtn.setText("清除日志");
-        clearLogBtn.setOnClickListener(new View.OnClickListener() {
+        // 7) 端口：端口输入框 + 保存端口（保存端口放在最后）
+        LinearLayout ports = row();
+        cmdPortEt = new EditText(this);
+        cmdPortEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        cmdPortEt.setHint("命令端口");
+        cmdPortEt.setGravity(Gravity.CENTER);
+        cmdPortEt.setTextSize(13);
+        cmdPortEt.setText(String.valueOf(Prefs.cmdPort(this)));
+        Button save = mkBtn();
+        save.setText("保存端口");
+        save.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                L.clear();
-                refresh();
-                toast("日志已清除");
-            }
-        });
-        bottom.addView(permBtn, cell());
-        bottom.addView(copyLogBtn, cell());
-        bottom.addView(clearLogBtn, cell());
-        root.addView(bottom, rowFull());
-
-        // 5.1) 桌面：启动桌面模式（不需设为默认桌面）+ 设为系统默认桌面
-        LinearLayout deskRow = row();
-        deskModeBtn = mkBtn();
-        deskModeBtn.setText("启动桌面模式");
-        deskModeBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (LauncherActivity.isAlive()) {
-                    LauncherActivity.closeDesk();
-                    toast("已关闭桌面模式");
-                    refresh();
-                    return;
-                }
                 try {
-                    startActivity(new Intent(MainActivity.this, LauncherActivity.class));
-                } catch (Throwable t) {
-                    toast("无法启动桌面模式：" + t);
+                    int cp = Integer.parseInt(cmdPortEt.getText().toString().trim());
+                    if (cp < 1 || cp > 65535) throw new NumberFormatException();
+                    Prefs.setPorts(MainActivity.this, cp, cp);
+                    if (HtService.instance != null) HtService.instance.restartServers();
+                    else HtService.start(MainActivity.this);
+                    toast("端口已保存：命令与图片共用 " + cp);
+                } catch (Exception e) {
+                    toast("端口号无效（1-65535）");
                 }
             }
         });
-        Button setHomeBtn = mkBtn();
-        setHomeBtn.setText("设置成系统桌面");
-        setHomeBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { openHomeSettings(); }
-        });
-        deskRow.addView(deskModeBtn, cell());
-        deskRow.addView(setHomeBtn, cell());
-        root.addView(deskRow, rowFull());
-
-        // 5.2) 下载 ht遥控：本地生成二维码，扫码直接下载内置 APK
-        LinearLayout qrRow = row();
-        Button qrBtn = mkBtn();
-        qrBtn.setText("下载 ht遥控（二维码）");
-        qrBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showHtRemoteQr(); }
-        });
-        qrRow.addView(qrBtn, cell());
-        root.addView(qrRow, rowFull());
+        ports.addView(cmdPortEt, cell());
+        ports.addView(new View(this), cell());
+        ports.addView(save, cell());
+        root.addView(ports, rowFull());
 
         // 6) 日志区（占满剩余高度）
         log = new TextView(this);
@@ -818,13 +760,11 @@ public class MainActivity extends Activity {
 
         channelBtn.setText("通道 " + channelShort(Prefs.inputChannel(this)));
 
-        // 插电自动开机（长按 = 恢复原状）
-        if (chargeBtn != null) {
-            ChargeBoot.reloadAsync();
-            chargeBtn.setText("插电开机 " + (ChargeBoot.cachedOn() ? "✓" : "✗"));
-        }
+        try { ChargeBoot.reloadAsync(); } catch (Throwable ignored) {}
         if (chargeOffBtn != null) {
-            chargeOffBtn.setText("拔电关机 " + (ChargeTimer.enabled(this) ? "✓" : "✗"));
+            boolean bOn = ChargeBoot.cachedOn();
+            boolean tOn = ChargeTimer.enabled(this);
+            chargeOffBtn.setText("拔电关机 " + (bOn || tOn ? "✓" : "✗"));
         }
 
         // 只在内容变化时 setText：每秒全量重设 300 行会白耗主线程，也会把用户滚动位置顶回顶部
@@ -868,6 +808,71 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
         toast(opened ? "请开启「ht 服务端无障碍」" : "无法打开无障碍设置");
+    }
+
+    /** 拔电关机按钮菜单：拔电关机开关 / 插电开机开关 / 恢复（插电开机恢复默认）。 */
+    private void showChargeMenu() {
+        final boolean tOn = ChargeTimer.enabled(this);
+        final boolean bOn = ChargeBoot.cachedOn();
+        final String[] items = {
+                "拔电关机：" + (tOn ? "开" : "关"),
+                "插电开机：" + (bOn ? "开" : "关"),
+                "恢复（清除插电开机设置）"
+        };
+        new AlertDialog.Builder(this).setTitle("拔电关机").setItems(items,
+                new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        if (which == 0) {
+                            boolean nv = !ChargeTimer.enabled(MainActivity.this);
+                            ChargeTimer.setEnabled(MainActivity.this, nv);
+                            toast(!nv ? "拔电关机已关" : "拔电关机已开");
+                        } else if (which == 1) {
+                            boolean on = ChargeBoot.isOn();
+                            String r = ChargeBoot.set(!on);
+                            toast(r);
+                        } else {
+                            String r = ChargeBoot.restore();
+                            toast(r);
+                        }
+                        refresh();
+                    }
+                }).setNegativeButton("取消", null).show();
+    }
+
+    /** 投屏名称：可修改投屏端显示的设备名称，同时显示投屏地址。 */
+    private void showDlnaNameDialog() {
+        HtService svc = HtService.get();
+        DmServer dm = svc == null ? null : svc.dlna();
+        final String addr;
+        if (dm == null || !dm.isAlive()) addr = "投屏未运行（先开启投屏）";
+        else addr = "http://" + dm.ip() + ":" + dm.port() + "/description.xml";
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setText(Prefs.dlnaName(this));
+        et.setHint("投屏端显示的名称");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(12), dp(8), dp(12), dp(2));
+        box.addView(et);
+        TextView tv = new TextView(this);
+        tv.setText("投屏地址：" + addr);
+        tv.setTextSize(11);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(4), dp(8), dp(4), dp(4));
+        box.addView(tv);
+        new AlertDialog.Builder(this).setTitle("投屏名称 / 投屏地址").setView(box)
+                .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        String nm = et.getText().toString().trim();
+                        if (nm.length() == 0) { toast("名称不能为空"); return; }
+                        Prefs.setDlnaName(MainActivity.this, nm);
+                        HtService s = HtService.get();
+                        if (s != null) s.restartDlna();
+                        toast("投屏名称已保存：" + nm);
+                        refresh();
+                    }
+                })
+                .setNegativeButton("取消", null).show();
     }
 
     /** 权限入口：应用详情（保活）与通知使用权（控制播放器）都在这一处，不额外占一行按钮。 */
