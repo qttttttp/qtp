@@ -61,10 +61,10 @@ public class LauncherActivity extends Activity {
     int cols = 4;
     /** v55: 10 张卡通背景，随机分配给大图标 */
     static final int[] TILE_BGS = {
-            R.drawable.ht_tile_01_star, R.drawable.ht_tile_02_cloud, R.drawable.ht_tile_03_sunset,
-            R.drawable.ht_tile_04_forest, R.drawable.ht_tile_05_ocean, R.drawable.ht_tile_06_snow,
-            R.drawable.ht_tile_07_city, R.drawable.ht_tile_08_dots, R.drawable.ht_tile_09_planet,
-            R.drawable.ht_tile_10_balloon
+            R.drawable.ht_tile_01_lion, R.drawable.ht_tile_02_tiger, R.drawable.ht_tile_03_fox,
+            R.drawable.ht_tile_04_panda, R.drawable.ht_tile_05_koala, R.drawable.ht_tile_06_rabbit,
+            R.drawable.ht_tile_07_penguin, R.drawable.ht_tile_08_elephant, R.drawable.ht_tile_09_monkey,
+            R.drawable.ht_tile_10_cat
     };
 
     int tileH, tileGap;
@@ -79,6 +79,12 @@ public class LauncherActivity extends Activity {
     public static LauncherActivity inst;
     final List<View> tileBtns = new ArrayList<View>();
     final List<View> drawerCells = new ArrayList<View>();
+    // v56: 抽屉分批加载
+    List<ResolveInfo> drawerApps = null;      // 全部应用（缓存）
+    LinearLayout drawerBox;                     // 抽屉内容容器
+    int drawerLoaded = 0;                      // 已加载数量
+    static final int DRAWER_PAGE = 20;         // 首批/每批数量
+    Runnable drawerMoreRunnable;
     final android.content.BroadcastReceiver wpReceiver = new android.content.BroadcastReceiver() {
         @Override
         public void onReceive(android.content.Context c, android.content.Intent i) {
@@ -359,6 +365,16 @@ public class LauncherActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         int a = e.getActionMasked();
+        // v56: 抽屉滚动到接近底部 → 立即加载下一批
+        try {
+            if (drawer != null && drawer.getVisibility() == View.VISIBLE && drawerScroll != null
+                    && drawerApps != null && drawerLoaded < drawerApps.size()) {
+                int max = drawerScroll.getChildCount() > 0
+                        ? Math.max(0, drawerScroll.getChildAt(0).getHeight() - drawerScroll.getHeight()) : 0;
+                if (drawerScroll.getScrollY() >= max - dp(300)) scheduleDrawerMore(0);
+            }
+        } catch (Throwable ignored) {}
+
         boolean drawerOpen = drawer != null && drawer.getVisibility() == View.VISIBLE;
         if (a == MotionEvent.ACTION_DOWN) {
             downY = e.getY();
@@ -968,46 +984,83 @@ public class LauncherActivity extends Activity {
     // ------------------------------------------------------------ 抽屉
 
     void openDrawer() {
-        fillDrawer();
+        if (drawer == null) return;
         drawer.setVisibility(View.VISIBLE);
         drawer.bringToFront();
         try { if (drawerScroll != null) drawerScroll.scrollTo(0, 0); } catch (Throwable ignored) {}
+
+        // v56: 打开时不一次性加载全部应用；先用缓存/首批 20 个立刻显示，其余后台分批加
+        if (drawerBox == null) {
+            drawerBox = new LinearLayout(this);
+            drawerBox.setOrientation(LinearLayout.VERTICAL);
+            drawerBox.setPadding(0, dp(12), 0, dp(24));
+            drawerScroll.removeAllViews();
+            drawerScroll.addView(drawerBox);
+            drawerLoaded = 0;
+        }
+        if (drawerLoaded == 0) {
+            // 第一页立即渲染（只取 20 个），保证抽屉秒开
+            List<ResolveInfo> ris = drawerApps;
+            if (ris == null) {
+                ris = loadApps();
+                drawerApps = ris;
+            }
+            appendDrawerPage(DRAWER_PAGE);
+        }
         drawer.post(new Runnable() { public void run() {
             try {
                 if (drawerCells.size() > 0) drawerCells.get(0).requestFocus();
                 else if (dCloseBtn != null) dCloseBtn.requestFocus();
             } catch (Throwable ignored) {}
         } });
+        scheduleDrawerMore(180);
     }
 
-    void closeDrawer() {
-        if (drawer != null) drawer.setVisibility(View.GONE);
-        try { if (tileBtns.size() > 0) tileBtns.get(0).requestFocus(); } catch (Throwable ignored) {}
+    /** v56: 后台分批追加应用格（每批 DRAWER_PAGE 个，批间让步，避免主线程卡顿） */
+    void scheduleDrawerMore(long delay) {
+        if (drawerMoreRunnable != null) ui.removeCallbacks(drawerMoreRunnable);
+        drawerMoreRunnable = new Runnable() {
+            public void run() {
+                if (drawerApps == null) return;
+                if (drawerLoaded >= drawerApps.size()) return;
+                appendDrawerPage(DRAWER_PAGE);
+                if (drawerLoaded < drawerApps.size()) scheduleDrawerMore(60);
+            }
+        };
+        ui.postDelayed(drawerMoreRunnable, delay);
     }
 
-    void fillDrawer() {
-        List<ResolveInfo> ris = loadApps();
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(12), 0, 0);
+    /** v56: 向 drawerBox 追加一页应用格。 */
+    void appendDrawerPage(int count) {
+        if (drawerApps == null || drawerBox == null) return;
+        int total = drawerApps.size();
+        if (drawerLoaded >= total) return;
+        int end = Math.min(drawerLoaded + count, total);
         int dcols = 5;
         int cellH = dp(110);
         int gap = dp(12);
-        int rows = (ris.size() + dcols - 1) / dcols;
-        for (int r = 0; r < rows; r++) {
-            LinearLayout row = new LinearLayout(this);
+        // 找到/新建当前行（每满 5 个换行
+        int start = drawerLoaded;
+        int k = start;
+        while (k < end) {
+            // 行从 k 开始
+            int rowStart = k;
+            LinearLayout row = null;
+            // 若 drawerBox 已有未满的行（上面的块已处理），这里总是新建完整行
+            row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, cellH);
-            if (r > 0) rlp.topMargin = gap;
+            if (drawerBox.getChildCount() > 0) rlp.topMargin = gap;
             row.setLayoutParams(rlp);
+            int used = 0;
             for (int c = 0; c < dcols; c++) {
-                int k = r * dcols + c;
+                int idx = rowStart + c;
                 LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, cellH, 1f);
                 cp.leftMargin = c == 0 ? 0 : gap / 2;
                 cp.rightMargin = c == dcols - 1 ? 0 : gap / 2;
-                if (k < ris.size()) {
-                    ResolveInfo ri = ris.get(k);
+                if (idx < end) {
+                    ResolveInfo ri = drawerApps.get(idx);
                     final String label = String.valueOf(ri.loadLabel(getPackageManager()));
                     final String pkg = ri.activityInfo.packageName;
                     final String act = ri.activityInfo.name;
@@ -1020,15 +1073,30 @@ public class LauncherActivity extends Activity {
                     });
                     drawerCells.add(b);
                     row.addView(b, cp);
+                    used++;
                 } else {
                     row.addView(new View(this), cp);
                 }
             }
-            box.addView(row);
+            drawerBox.addView(row);
+            k += dcols;
+            if (k > end) break;
         }
+        drawerLoaded = end;
+    }
+
+    /** v56: 应用列表变化（卸载/安装）后清掉抽屉缓存，下次打开重新分批加载 */
+    void invalidateDrawer() {
+        drawerApps = null;
+        drawerLoaded = 0;
+        drawerBox = null;
         drawerCells.clear();
-        drawerScroll.removeAllViews();
-        drawerScroll.addView(box);
+        if (drawerScroll != null) drawerScroll.removeAllViews();
+    }
+
+    void closeDrawer() {
+        if (drawer != null) drawer.setVisibility(View.GONE);
+        try { if (tileBtns.size() > 0) tileBtns.get(0).requestFocus(); } catch (Throwable ignored) {}
     }
 
     Button appCellBtn(String label, String pkg) {
@@ -1298,6 +1366,7 @@ public class LauncherActivity extends Activity {
                 startActivity(i);
                 closeDrawer();
             }
+            invalidateDrawer();
         } catch (Throwable t) { toast("无法卸载：" + t); }
     }
 
