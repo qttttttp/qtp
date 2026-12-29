@@ -192,7 +192,8 @@ jobs:
       - name: 编译发布版 APK（普通版，启动入口=面板）
         run: |
           ./gradlew --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/htserver-normal-release-unsigned.apk
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/htserver-normal-release-unsigned.apk
 
       - name: 构建桌面版 APK（启动入口=桌面）
         run: |
@@ -210,7 +211,7 @@ jobs:
           print('manifest patched: LAUNCHER -> LauncherActivity')
           PYEOF
           ./gradlew --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/htserver-desktop-release-unsigned.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/htserver-desktop-release-unsigned.apk
           git checkout -- app/src/main/AndroidManifest.xml || true
 
       - name: 签名两个 release APK（密钥来自 GitHub Secrets）
@@ -225,8 +226,8 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > /tmp/ht-release.jks
           BT="$ANDROID_HOME/build-tools/34.0.0"
           for name in normal desktop; do
-            UNSIGNED="app/build/outputs/apk/release/htserver-${name}-release-unsigned.apk"
-            SIGNED="app/build/outputs/apk/release/htserver-${name}-release-signed.apk"
+            UNSIGNED="dist/htserver-${name}-release-unsigned.apk"
+            SIGNED="dist/htserver-${name}-release-signed.apk"
             "$BT/zipalign" -f 4 "$UNSIGNED" "/tmp/ht-${name}-aligned.apk"
             "$BT/apksigner" sign --ks /tmp/ht-release.jks \
               --ks-pass pass:"$KS_PASS" --key-pass pass:"$KS_PASS" \
@@ -243,10 +244,10 @@ jobs:
         with:
           name: ht-server-apk
           path: |
-            app/build/outputs/apk/release/htserver-normal-release-signed.apk
-            app/build/outputs/apk/release/htserver-normal-release-unsigned.apk
-            app/build/outputs/apk/release/htserver-desktop-release-signed.apk
-            app/build/outputs/apk/release/htserver-desktop-release-unsigned.apk
+            dist/htserver-normal-release-signed.apk
+            dist/htserver-normal-release-unsigned.apk
+            dist/htserver-desktop-release-signed.apk
+            dist/htserver-desktop-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -290,10 +291,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${TAG}"
-          APK1="app/build/outputs/apk/release/htserver-normal-release-signed.apk"
-          APK2="app/build/outputs/apk/release/htserver-normal-release-unsigned.apk"
-          APK3="app/build/outputs/apk/release/htserver-desktop-release-signed.apk"
-          APK4="app/build/outputs/apk/release/htserver-desktop-release-unsigned.apk"
+          APK1="dist/htserver-normal-release-signed.apk"
+          APK2="dist/htserver-normal-release-unsigned.apk"
+          APK3="dist/htserver-desktop-release-signed.apk"
+          APK4="dist/htserver-desktop-release-unsigned.apk"
           FILES=""
           for f in "$APK1" "$APK2" "$APK3" "$APK4"; do [ -f "$f" ] && FILES="$FILES $f"; done
           echo "创建发行版 $TAG : $FILES"
