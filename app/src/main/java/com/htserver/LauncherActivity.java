@@ -287,9 +287,9 @@ public class LauncherActivity extends Activity {
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL); // v41: 底部居中
         content.addView(grid, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         scroll.addView(content, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         updateClock();
 
         FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
@@ -713,12 +713,13 @@ public class LauncherActivity extends Activity {
         if (showCols < 1) showCols = 1;
         cols = showCols;
         int gap = tileGap;
-        int cellW = (avail - gap * (showCols - 1)) / showCols;
+        // v57: 宽度固定按 5 列铺满（不满 5 个时每格仍为 5 列宽度）
+        int cellW = (avail - gap * (maxCols - 1)) / maxCols;
         if (cellW < dp(64)) cellW = dp(64);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
         for (int c = 0; c < n; c++) {
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cellW, tileH);
             cp.leftMargin = c == 0 ? 0 : gap / 2;
@@ -775,7 +776,8 @@ public class LauncherActivity extends Activity {
                 android.widget.ImageView iv = new android.widget.ImageView(this);
                 iv.setImageDrawable(getPackageManager().getApplicationIcon(t.pkg));
                 iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-                FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(34), dp(34));
+                // v58: 应用图标再缩为 1/4（34dp -> 9dp）
+                FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(9), dp(9));
                 ilp.gravity = Gravity.BOTTOM | Gravity.START;
                 ilp.leftMargin = dp(12);
                 ilp.bottomMargin = dp(10);
@@ -791,10 +793,11 @@ public class LauncherActivity extends Activity {
         tv.setSingleLine(true);
         tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tv.setShadowLayer(6f, 0f, 2f, 0xCC000000);
+        // v58: 名称上移一行，位于应用图标上方
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, dp(34));
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(28));
         tlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        tlp.bottomMargin = dp(6);
+        tlp.bottomMargin = dp(24);
         tlp.leftMargin = dp(8);
         tlp.rightMargin = dp(8);
         box.addView(tv, tlp);

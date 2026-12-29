@@ -189,33 +189,10 @@ jobs:
       - name: 赋予 gradlew 执行权限
         run: chmod +x ./gradlew
 
-      - name: 编译发布版 APK（release）
-        run: ./gradlew --no-daemon assembleRelease
-
-      # 用仓库 Secrets 里的 JKS 密钥给 release APK 签名。
-      # 未配置 Secrets 时自动跳过（release 保持未签名），不影响构建。
-      - name: 签名 release APK（密钥来自 GitHub Secrets）
-        env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+      - name: 编译发布版 APK（普通版，启动入口=面板）
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "未配置签名 Secrets，跳过 signing（release 保持未签名）"
-            exit 0
-          fi
-          echo "$KEYSTORE_B64" | base64 -d > /tmp/ht-release.jks
-          BT="$ANDROID_HOME/build-tools/34.0.0"
-          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
-          SIGNED="app/build/outputs/apk/release/ht-server-release-signed.apk"
-          "$BT/zipalign" -f 4 "$UNSIGNED" /tmp/ht-aligned.apk
-          "$BT/apksigner" sign --ks /tmp/ht-release.jks \
-            --ks-pass pass:"$KS_PASS" --key-pass pass:"$KS_PASS" \
-            --ks-key-alias htserver --out "$SIGNED" /tmp/ht-aligned.apk
-          "$BT/apksigner" verify --verbose "$SIGNED"
-          ls -lh "$SIGNED"
-
-      - name: 列出产物
-        run: find app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} \;
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/htserver-normal-release-unsigned.apk
 
       - name: 构建桌面版 APK（启动入口=桌面）
         run: |
@@ -233,37 +210,43 @@ jobs:
           print('manifest patched: LAUNCHER -> LauncherActivity')
           PYEOF
           ./gradlew --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/htserver-desktop-release-unsigned.apk
+          git checkout -- app/src/main/AndroidManifest.xml || true
 
-      - name: 签名桌面版 APK（密钥来自 GitHub Secrets）
+      - name: 签名两个 release APK（密钥来自 GitHub Secrets）
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "未配置签名 Secrets，跳过桌面版 signing"
+            echo "未配置签名 Secrets，跳过 signing（release 保持未签名）"
             exit 0
           fi
           echo "$KEYSTORE_B64" | base64 -d > /tmp/ht-release.jks
           BT="$ANDROID_HOME/build-tools/34.0.0"
-          UNSIGNED="app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk"
-          SIGNED="app/build/outputs/apk/release/ht-server-desktop-release-signed.apk"
-          "$BT/zipalign" -f 4 "$UNSIGNED" /tmp/ht-desktop-aligned.apk
-          "$BT/apksigner" sign --ks /tmp/ht-release.jks \
-            --ks-pass pass:"$KS_PASS" --key-pass pass:"$KS_PASS" \
-            --ks-key-alias htserver --out "$SIGNED" /tmp/ht-desktop-aligned.apk
-          "$BT/apksigner" verify --verbose "$SIGNED"
-          ls -lh "$SIGNED"
+          for name in normal desktop; do
+            UNSIGNED="app/build/outputs/apk/release/htserver-${name}-release-unsigned.apk"
+            SIGNED="app/build/outputs/apk/release/htserver-${name}-release-signed.apk"
+            "$BT/zipalign" -f 4 "$UNSIGNED" "/tmp/ht-${name}-aligned.apk"
+            "$BT/apksigner" sign --ks /tmp/ht-release.jks \
+              --ks-pass pass:"$KS_PASS" --key-pass pass:"$KS_PASS" \
+              --ks-key-alias htserver --out "$SIGNED" "/tmp/ht-${name}-aligned.apk"
+            "$BT/apksigner" verify --verbose "$SIGNED"
+            ls -lh "$SIGNED"
+          done
+
+      - name: 列出产物
+        run: find app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} \;
 
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
           name: ht-server-apk
           path: |
-            app/build/outputs/apk/release/ht-server-release-signed.apk
-            app/build/outputs/apk/release/app-release-unsigned.apk
-            app/build/outputs/apk/release/ht-server-desktop-release-signed.apk
-            app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk
+            app/build/outputs/apk/release/htserver-normal-release-signed.apk
+            app/build/outputs/apk/release/htserver-normal-release-unsigned.apk
+            app/build/outputs/apk/release/htserver-desktop-release-signed.apk
+            app/build/outputs/apk/release/htserver-desktop-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -307,10 +290,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${TAG}"
-          APK1="app/build/outputs/apk/release/ht-server-release-signed.apk"
-          APK2="app/build/outputs/apk/release/app-release-unsigned.apk"
-          APK3="app/build/outputs/apk/release/ht-server-desktop-release-signed.apk"
-          APK4="app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk"
+          APK1="app/build/outputs/apk/release/htserver-normal-release-signed.apk"
+          APK2="app/build/outputs/apk/release/htserver-normal-release-unsigned.apk"
+          APK3="app/build/outputs/apk/release/htserver-desktop-release-signed.apk"
+          APK4="app/build/outputs/apk/release/htserver-desktop-release-unsigned.apk"
           FILES=""
           for f in "$APK1" "$APK2" "$APK3" "$APK4"; do [ -f "$f" ] && FILES="$FILES $f"; done
           echo "创建发行版 $TAG : $FILES"
