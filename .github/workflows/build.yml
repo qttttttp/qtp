@@ -217,6 +217,44 @@ jobs:
       - name: 列出产物
         run: find app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} \;
 
+      - name: 构建桌面版 APK（启动入口=桌面）
+        run: |
+          python3 - <<'PYEOF'
+          p='app/src/main/AndroidManifest.xml'
+          s=open(p,encoding='utf-8').read()
+          cat='                <category android:name="android.intent.category.LAUNCHER" />'
+          assert cat in s, 'LAUNCHER category not found'
+          s=s.replace(cat+'\n','',1)
+          home='                <category android:name="android.intent.category.HOME" />'
+          assert home in s, 'HOME category not found'
+          s=s.replace(home, home+'\n'+cat, 1)
+          assert 'android.intent.category.LAUNCHER' in s
+          open(p,'w',encoding='utf-8').write(s)
+          print('manifest patched: LAUNCHER -> LauncherActivity')
+          PYEOF
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk
+
+      - name: 签名桌面版 APK（密钥来自 GitHub Secrets）
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "未配置签名 Secrets，跳过桌面版 signing"
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > /tmp/ht-release.jks
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          UNSIGNED="app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk"
+          SIGNED="app/build/outputs/apk/release/ht-server-desktop-release-signed.apk"
+          "$BT/zipalign" -f 4 "$UNSIGNED" /tmp/ht-desktop-aligned.apk
+          "$BT/apksigner" sign --ks /tmp/ht-release.jks \
+            --ks-pass pass:"$KS_PASS" --key-pass pass:"$KS_PASS" \
+            --ks-key-alias htserver --out "$SIGNED" /tmp/ht-desktop-aligned.apk
+          "$BT/apksigner" verify --verbose "$SIGNED"
+          ls -lh "$SIGNED"
+
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
@@ -224,6 +262,8 @@ jobs:
           path: |
             app/build/outputs/apk/release/ht-server-release-signed.apk
             app/build/outputs/apk/release/app-release-unsigned.apk
+            app/build/outputs/apk/release/ht-server-desktop-release-signed.apk
+            app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -269,10 +309,14 @@ jobs:
           TAG="${TAG}"
           APK1="app/build/outputs/apk/release/ht-server-release-signed.apk"
           APK2="app/build/outputs/apk/release/app-release-unsigned.apk"
-          echo "创建发行版 $TAG"
+          APK3="app/build/outputs/apk/release/ht-server-desktop-release-signed.apk"
+          APK4="app/build/outputs/apk/release/ht-server-desktop-release-unsigned.apk"
+          FILES=""
+          for f in "$APK1" "$APK2" "$APK3" "$APK4"; do [ -f "$f" ] && FILES="$FILES $f"; done
+          echo "创建发行版 $TAG : $FILES"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK1" "$APK2" --clobber
+            gh release upload "$TAG" $FILES --clobber
           else
-            gh release create "$TAG" "$APK1" "$APK2" --title "ht-server $TAG" --generate-notes
+            gh release create "$TAG" $FILES --title "ht-server $TAG" --generate-notes
           fi
           gh release view "$TAG"
