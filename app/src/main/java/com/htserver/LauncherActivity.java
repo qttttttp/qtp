@@ -59,6 +59,14 @@ public class LauncherActivity extends Activity {
     LinearLayout drawer;
     ScrollView drawerScroll;
     int cols = 4;
+    /** v55: 10 张卡通背景，随机分配给大图标 */
+    static final int[] TILE_BGS = {
+            R.drawable.ht_tile_01_star, R.drawable.ht_tile_02_cloud, R.drawable.ht_tile_03_sunset,
+            R.drawable.ht_tile_04_forest, R.drawable.ht_tile_05_ocean, R.drawable.ht_tile_06_snow,
+            R.drawable.ht_tile_07_city, R.drawable.ht_tile_08_dots, R.drawable.ht_tile_09_planet,
+            R.drawable.ht_tile_10_balloon
+    };
+
     int tileH, tileGap;
     int panelH;
     float downY;
@@ -548,6 +556,20 @@ public class LauncherActivity extends Activity {
             if (drawerOpen && drawerScroll != null) scrollToShow(drawerScroll, target, 24);
             else if (scroll != null) scrollToShow(scroll, target, 40);
         } catch (Throwable ignored) {}
+        try {
+            if (!drawerOpen && target != null) {
+                android.widget.HorizontalScrollView hs = findHScroll(target);
+                if (hs != null) {
+                    int[] l = new int[2]; target.getLocationOnScreen(l);
+                    int[] hl = new int[2]; hs.getLocationOnScreen(hl);
+                    int left = l[0] - hl[0] + hs.getScrollX();
+                    int right = left + target.getWidth();
+                    int vw = hs.getWidth();
+                    if (left < hs.getScrollX()) hs.scrollTo(left, 0);
+                    else if (right > hs.getScrollX() + vw) hs.scrollTo(right - vw, 0);
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     void scrollToShow(ScrollView sc, View target, int marginDp) {
@@ -587,7 +609,11 @@ public class LauncherActivity extends Activity {
                             || Math.abs(e.getX() - downX) > dp(12))) moved = true;
                     if (moved) {
                         view.setPressed(false);
-                        if (sc != null) {
+                        android.widget.HorizontalScrollView hs = findHScroll(view);
+                        if (hs != null) {
+                            int dx = (int) (downX - e.getX());
+                            if (dx != 0) hs.scrollBy(dx, 0);
+                        } else if (sc != null) {
                             int dy = (int) (prevY - e.getY());
                             if (dy != 0) sc.scrollBy(0, dy);
                         }
@@ -621,9 +647,18 @@ public class LauncherActivity extends Activity {
         return null;
     }
 
+    /** v55: 单行大图标若超过 5 个装在 HorizontalScrollView 里，横向拖动要滚它 */
+    android.widget.HorizontalScrollView findHScroll(View v) {
+        android.view.ViewParent p = v.getParent();
+        while (p != null) {
+            if (p instanceof android.widget.HorizontalScrollView) return (android.widget.HorizontalScrollView) p;
+            p = p.getParent();
+        }
+        return null;
+    }
+
     void renderTiles() {
-        // v38 centered: 只有在没有任何大图标时才显示「＋」；所有行/图标居中、等宽
-        // v40: grid 最小高度 = 屏高 - 时钟区，短内容垂直居中，长内容自然增长可滚动
+        // v55: 主页大图标只占一行，最多 5 列，列宽随屏幕宽度自适应；超过 5 个可横向滑动
         try {
             int sh0 = getResources().getDisplayMetrics().heightPixels;
             int hh = (headerView != null && headerView.getHeight() > 0) ? headerView.getHeight() : dp(190);
@@ -635,7 +670,7 @@ public class LauncherActivity extends Activity {
         for (int i = 0; i < tiles.size(); i++) {
             final int idx = i;
             Tile t = tiles.get(i);
-            Button b = tileBtn(t);
+            View b = tileBtn(t);
             b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { launchTile(idx); } });
             b.setOnLongClickListener(new View.OnLongClickListener() {
                 public boolean onLongClick(View v) { tileMenu(idx); return true; }
@@ -657,43 +692,117 @@ public class LauncherActivity extends Activity {
         int avail = getResources().getDisplayMetrics().widthPixels;
         try { if (root != null && root.getWidth() > 0) avail = root.getWidth(); } catch (Throwable ignored) {}
         avail -= dp(28) * 2;
-        int cellW = (avail - tileGap * cols) / cols;
+        final int maxCols = 5;
+        int showCols = Math.min(n, maxCols);
+        if (showCols < 1) showCols = 1;
+        cols = showCols;
+        int gap = tileGap;
+        int cellW = (avail - gap * (showCols - 1)) / showCols;
         if (cellW < dp(64)) cellW = dp(64);
-        int rows = (n + cols - 1) / cols;
-        for (int r = 0; r < rows; r++) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        for (int c = 0; c < n; c++) {
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cellW, tileH);
+            cp.leftMargin = c == 0 ? 0 : gap / 2;
+            cp.rightMargin = c == n - 1 ? 0 : gap / 2;
+            row.addView(all.get(c), cp);
+        }
+        if (n <= maxCols) {
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, tileH);
-            rlp.topMargin = r == 0 ? 0 : tileGap;
-            row.setLayoutParams(rlp);
-            for (int c = 0; c < cols; c++) {
-                int k = r * cols + c;
-                if (k >= n) break;
-                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cellW, tileH);
-                cp.leftMargin = tileGap / 2;
-                cp.rightMargin = tileGap / 2;
-                row.addView(all.get(k), cp);
-            }
-            grid.addView(row);
+            grid.addView(row, rlp);
+        } else {
+            android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+            hs.setHorizontalScrollBarEnabled(false);
+            hs.addView(row, new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, tileH));
+            grid.addView(hs, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, tileH));
         }
         if (n > 0) all.get(0).requestFocus();
     }
 
-    Button tileBtn(Tile t) {
-        Button b = plainTileBtn(t.name == null ? "" : t.name, false, 20);
-        if (t.pkg != null && t.pkg.length() > 0) {
+    /** v55: 按包名/名称稳定地挑一张卡通背景（同一图标每次渲染都一样）。 */
+    int tileBgIndex(Tile t) {
+        String key = (t.pkg == null ? "" : t.pkg) + "|" + (t.name == null ? "" : t.name);
+        int h = key.hashCode();
+        int n = TILE_BGS.length;
+        return (h % n + n) % n;
+    }
+
+    /** v55: 大图标 —— 卡通背景铺满，应用图标缩小放左下角，名称靠下居中；获焦蓝色高亮框。 */
+    View tileBtn(Tile t) {
+        FrameLayout box = new FrameLayout(this);
+        box.setFocusable(true);
+        box.setFocusableInTouchMode(true);
+        box.setClickable(true);
+        box.setLongClickable(true);
+        box.setBackgroundDrawable(tileBgState());
+
+        android.widget.ImageView bgv = new android.widget.ImageView(this);
+        bgv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        boolean bgSet = false;
+        if (t.bg != null && t.bg.length() > 0) {
             try {
-                Drawable d = getPackageManager().getApplicationIcon(t.pkg);
-                int sz = dp(36);
-                d.setBounds(0, 0, sz, sz);
-                b.setCompoundDrawables(d, null, null, null);
-                b.setCompoundDrawablePadding(dp(6));
+                android.graphics.drawable.Drawable d = android.graphics.drawable.Drawable.createFromPath(t.bg);
+                if (d != null) { bgv.setImageDrawable(d); bgSet = true; }
             } catch (Throwable ignored) {}
         }
-        if (t.bg != null && t.bg.length() > 0) applyTileBg(b, t.bg);
-        return b;
+        if (!bgSet) bgv.setImageResource(TILE_BGS[tileBgIndex(t)]);
+        box.addView(bgv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        if (t.pkg != null && t.pkg.length() > 0) {
+            try {
+                android.widget.ImageView iv = new android.widget.ImageView(this);
+                iv.setImageDrawable(getPackageManager().getApplicationIcon(t.pkg));
+                iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(34), dp(34));
+                ilp.gravity = Gravity.BOTTOM | Gravity.START;
+                ilp.leftMargin = dp(12);
+                ilp.bottomMargin = dp(10);
+                box.addView(iv, ilp);
+            } catch (Throwable ignored) {}
+        }
+
+        TextView tv = new TextView(this);
+        tv.setText(t.name == null ? "" : t.name);
+        tv.setTextColor(0xFFFFFFFF);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        tv.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tv.setShadowLayer(6f, 0f, 2f, 0xCC000000);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(34));
+        tlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        tlp.bottomMargin = dp(6);
+        tlp.leftMargin = dp(8);
+        tlp.rightMargin = dp(8);
+        box.addView(tv, tlp);
+
+        fastTouch(box);
+        return box;
+    }
+
+    /** v55: 大图标状态背景：未选中透明（露出卡通背景图），获焦/按下显示蓝色描边高亮。 */
+    android.graphics.drawable.Drawable tileBgState() {
+        StateListDrawable sd = new StateListDrawable();
+        GradientDrawable fi = new GradientDrawable();
+        fi.setColor(0x553B82F6);
+        fi.setCornerRadius(dp(18));
+        GradientDrawable f = new GradientDrawable();
+        f.setColor(0x00000000);
+        f.setCornerRadius(dp(18));
+        f.setStroke(dp(4), 0xFF3B82F6);
+        sd.addState(new int[]{android.R.attr.state_focused},
+                new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{fi, f}));
+        sd.addState(new int[]{android.R.attr.state_pressed},
+                new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{fi, f}));
+        sd.addState(new int[]{}, new android.graphics.drawable.ColorDrawable(0x00000000));
+        return sd;
     }
 
     Button plainTileBtn(String label, boolean accent, int sp2) {
