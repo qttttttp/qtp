@@ -210,7 +210,7 @@ public class MainActivity extends Activity {
                     Intent i = new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS);
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(i);
-                    toast("启用「ht遥控输入法」或第三方输入法（如 Trime）");
+                    toast("启用「ht遥控输入法」或第三方输入法（中文兔 / ok影视）");
                 } catch (Exception e) {
                     toast("无法打开输入法设置");
                 }
@@ -288,7 +288,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) { openHomeSettings(); }
         });
         Button qrBtn = mkBtn();
-        qrBtn.setText("下载 ht遥控（二维码）");
+        qrBtn.setText("下载 ht遥控");
         qrBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showHtRemoteQr(); }
         });
@@ -625,7 +625,7 @@ public class MainActivity extends Activity {
                 }
             }
             void applyCat() {
-                catBtn.setText("分类：" + (cat[0] == 1 ? "播放器（MX Player）" : "输入法（Trime/ADB）")
+                catBtn.setText("分类：" + (cat[0] == 1 ? "播放器（MX Player）" : "输入法（中文兔/OK影视/ADB）")
                         + "  ▼切换");
                 cfgEt.setText(load(cat[0]));
                 refreshPresets();
@@ -674,7 +674,7 @@ public class MainActivity extends Activity {
                         cfgEt.setText(def);
                         if (cat[0] == 1) Prefs.setPlayerIntentCfg(MainActivity.this, def);
                         else Prefs.setExtIntentCfg(MainActivity.this, def);
-                        toast("已恢复默认（" + (cat[0] == 1 ? "MX Player" : "Trime") + "）");
+                        toast("已恢复默认（" + (cat[0] == 1 ? "MX Player" : "中文兔") + "）");
                     }
                 })
                 .setNegativeButton("取消", null)

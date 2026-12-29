@@ -356,13 +356,21 @@ public class LauncherActivity extends Activity {
             downY = e.getY();
             dragging = false;
         } else if (a == MotionEvent.ACTION_MOVE) {
-            if (downY - e.getY() > dp(70)) dragging = true;
+            float dy = e.getY() - downY;
+            if (dy < -dp(70) || dy > dp(70)) dragging = true;
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-            boolean upSwipe = dragging && (downY - e.getY() > dp(110));
+            float dy = downY - e.getY();   // 正数=向上滑，负数=向下滑
+            boolean upSwipe = dragging && dy > dp(110);
+            boolean downSwipe = dragging && dy < -dp(110);
             if (upSwipe) {
                 if (!drawerOpen) {
                     openDrawer();
                 } else if (drawerScroll != null && drawerScroll.getScrollY() <= 2) {
+                    closeDrawer();
+                }
+            } else if (downSwipe) {
+                // 抽屉内、列表已在顶部时向下滑 => 关闭抽屉
+                if (drawerOpen && drawerScroll != null && drawerScroll.getScrollY() <= 2) {
                     closeDrawer();
                 }
             }

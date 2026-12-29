@@ -27,7 +27,7 @@ import java.util.List;
  * 通道：0=仅内置输入法 1=第三方广播 2=两者都发（仅对输入法有意义）。
  */
 public final class ExternalIme {
-    public static final String DEFAULT_ACTION = "com.osfans.trime.Commit_tasker";
+    public static final String DEFAULT_ACTION = "com.ok.text";
     public static final String DEFAULT_EXTRA = "text";
     public static final String DEFAULT_PREFIX = "a";
 
@@ -47,8 +47,8 @@ public final class ExternalIme {
 
     /** 预设按钮模板：偶数下标=按钮名，奇数下标=配置串（成对）。 */
     public static final String[] PRESETS = {
-            "Trime(已有)", "A|com.osfans.trime.Commit_tasker\nE|s|text|a%TEXT%",
-            "Trime2",      "A|com.osfans.trime.Commit_tasker\nE|s|text|%TEXT%",
+            "中文兔",   "A|com.ok.text\nE|s|text|a%TEXT%",
+            "ok影视",   "A|com.ok.text\nE|s|text|%TEXT%",
             "ADB输入法",    "A|ADB_INPUT_TEXT\nE|s|msg|%TEXT%",
             "MX Player",   DEFAULT_PLAYER_CFG,
             "MX Player Pro",
@@ -64,7 +64,7 @@ public final class ExternalIme {
     /** 按分类返回预设按钮：[0]=输入法按钮名数组 [1]=输入法配置 依次。 */
     public static String[] presetNames(boolean player) {
         if (player) return new String[]{"MX Player", "MX Player Pro"};
-        return new String[]{"Trime(已有)", "Trime2", "ADB输入法"};
+        return new String[]{"中文兔", "ok影视", "ADB输入法"};
     }
     public static String presetCfg(String name) {
         for (int i = 0; i < PRESETS.length; i += 2) {
