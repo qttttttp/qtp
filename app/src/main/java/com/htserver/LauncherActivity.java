@@ -63,7 +63,7 @@ public class LauncherActivity extends Activity {
     LinearLayout drawer;
     ScrollView drawerScroll;
     int cols = 4;
-    static final int TILE_PAD_DP = 12;   // v75: 大图标外圈给光晕的边距
+    static final int TILE_PAD_DP = 20;   // v77: 外圈光晕边距（≥最大模糊半径，否则光会被视图裁成方形）
     /** v55: 10 张卡通背景，随机分配给大图标 */
     static final int[] TILE_BGS = {
             R.drawable.ht_tile_01_lion, R.drawable.ht_tile_02_tiger, R.drawable.ht_tile_03_fox,
@@ -95,7 +95,7 @@ public class LauncherActivity extends Activity {
      *  大图标按 电影1 / 电视剧1 / 动漫1 / 电影2 / 电视剧2 / 动漫2 … 依次循环取图。 */
     static final String[] POSTER_URLS = {
             "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E7%94%B5%E5%BD%B1&start=0",
-            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E7%94%B5%E8%A7%86%E5%89%A7&start=0",
+            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E5%9B%BD%E4%BA%A7%E5%89%A7&start=0",
             "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E5%8A%A8%E6%BC%AB&start=0"
     };
     final List<String> posterFiles = new ArrayList<String>();
@@ -279,10 +279,15 @@ public class LauncherActivity extends Activity {
         scroll.setBackgroundColor(0x00000000);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
+        // v77: 允许子视图光晕画到外面（否则会被 ScrollView/LinearLayout 边缘裁掉）
+        scroll.setClipChildren(false);
+        scroll.setClipToPadding(false);
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(28), dp(30), dp(28), dp(56));
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
@@ -309,6 +314,8 @@ public class LauncherActivity extends Activity {
 
         grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setClipChildren(false);
+        grid.setClipToPadding(false);
         grid.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL); // v41: 底部居中
         content.addView(grid, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -744,6 +751,8 @@ public class LauncherActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
         int padPx = dp(TILE_PAD_DP);
         for (int c = 0; c < n; c++) {
             // v75: 控件外框 = 内容宽 + 两侧光晕边距；边距用负 margin 吃掉，视觉位置不变
@@ -759,6 +768,8 @@ public class LauncherActivity extends Activity {
         } else {
             android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
             hs.setHorizontalScrollBarEnabled(false);
+            hs.setClipChildren(false);
+            hs.setClipToPadding(false);
             hs.addView(row, new android.widget.FrameLayout.LayoutParams(
                     android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, tileH));
             grid.addView(hs, new LinearLayout.LayoutParams(
@@ -865,7 +876,7 @@ public class LauncherActivity extends Activity {
     /** v67: 圆角容器 —— 只负责把子视图（卡通/海报底图 + 图标 + 名称）裁成圆角；
      *  选中发光阴影已改由背景 GlowDrawable（glowBg）绘制，这里不再自行画光。 */
     /** v69: 圆角容器 —— 裁剪四角圆角 + 焦点时在圆角内部画「向内渐淡」的发光阴影（靠圆角自动过渡，不再被外框直线裁断）。 */
-    /** v75: 圆角卡片（22dp）—— 内容裁圆角；焦点/按下时做「双向雾光」：外扩+内渗，多层模糊、半径与偏移打散避免规则感。 */
+    /** v77: 圆角卡片（22dp）—— 内容裁圆角；光晕全部落在 pad 内，不会被视图边界裁成方块；向外+向内双向雾化。 */
     static class RoundedBox extends FrameLayout {
         final float radius;
         final float d;
@@ -880,6 +891,7 @@ public class LauncherActivity extends Activity {
             radius = radiusDp * d;
             pad = TILE_PAD_DP * d;
             setPadding(Math.round(pad), Math.round(pad), Math.round(pad), Math.round(pad));
+            setClipChildren(false);
             setWillNotDraw(false);
             try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
         }
@@ -904,14 +916,14 @@ public class LauncherActivity extends Activity {
 
             boolean on = isFocused() || isPressed();
 
-            // 1) 先铺「向外的雾」：在内容之下，几层大模糊实心圆角矩形（半径/偏移各不相同，避免规则感）
             if (on) {
+                // 向外：实心圆角矩形 + 模糊阴影（模糊半径逐层加大，且都 < pad，不会撞到视图边缘）
                 gp.setStyle(Paint.Style.FILL);
                 float[][] outer = {
-                        {12f, 0.95f, 62, 0.0f},
-                        {19f, 1.35f, 40, 1.5f},
-                        {27f, 0.55f, 26, -2.0f},
-                        {34f, 1.15f, 14, 3.0f}
+                        {6f, 1.00f, 70, 0.0f},
+                        {10f, 1.20f, 46, 1.2f},
+                        {14f, 0.80f, 26, -1.6f},
+                        {17f, 1.45f, 12, 2.2f}
                 };
                 for (int i = 0; i < outer.length; i++) {
                     float blur = d * outer[i][0];
@@ -926,19 +938,19 @@ public class LauncherActivity extends Activity {
                 gp.clearShadowLayer();
             }
 
-            // 2) 内容（裁圆角）
+            // 内容（裁圆角）
             canvas.save();
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
 
-            // 3) 再压一层「向内的雾」：贴着圆角边缘的模糊描边，一半溢到外面、一半渗进图里
             if (on) {
+                // 向内：贴圆角边缘的模糊描边，一半渗进图片里
                 gp.setStyle(Paint.Style.STROKE);
                 float[][] inner = {
-                        {9f, 5.5f, 46},
-                        {17f, 9.0f, 28},
-                        {26f, 13.0f, 16}
+                        {6f, 4.0f, 52},
+                        {11f, 7.0f, 30},
+                        {16f, 10.5f, 15}
                 };
                 for (int i = 0; i < inner.length; i++) {
                     float blur = d * inner[i][0];
