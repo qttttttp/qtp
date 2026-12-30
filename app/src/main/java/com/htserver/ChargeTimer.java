@@ -42,6 +42,8 @@ public final class ChargeTimer {
     private static volatile long unplugAt = 0L;
     private static volatile long promptAt = 0L;
     private static volatile long shutdownAt = 0L;
+    // v83: 连续未插电的轮询次数 —— 满电后 status 变 Full / Not charging / online=0 时抖动，需连续确认才判拔电
+    private static volatile int unplugHits = 0;
 
     private ChargeTimer() {}
 
@@ -86,6 +88,7 @@ public final class ChargeTimer {
     public static void stop(String why) {
         running = false;
         active = false;
+        unplugHits = 0;
         unplugAt = promptAt = shutdownAt = 0L;
         removeNotification();
         if (worker != null) {
@@ -98,6 +101,7 @@ public final class ChargeTimer {
     /** 取消当前倒计时但继续监测（重新插电 / 用户点取消）。 */
     public static void cancelCountdown() {
         active = false;
+        unplugHits = 0;
         unplugAt = promptAt = shutdownAt = 0L;
         removeNotification();
         L.i("已取消关机倒计时，继续监测");
@@ -117,6 +121,7 @@ public final class ChargeTimer {
             if (now) {
                 // 重新插电：中止
                 wasCharging = true;
+                unplugHits = 0;
                 cancelCountdown();
                 L.i("已重新插电，取消关机");
             } else if (t >= shutdownAt) {
@@ -125,35 +130,75 @@ public final class ChargeTimer {
                 updateReminder(t);
             }
         } else {
-            if (wasCharging && !now) {
-                active = true;
-                unplugAt = t;
-                promptAt = t + UNPLUG_GRACE_MS;
-                shutdownAt = promptAt + PROMPT_GRACE_MS;
-                L.i("检测到拔电，5 分钟后将提示关机");
+            // v83b: 防抖 —— 只有确定「插着电」才清零；未插电时从 wasCharging 起连续计数
+            if (now) {
+                unplugHits = 0;
+                if (!wasCharging) L.i("检测到重新插电");
+            } else if (wasCharging || unplugHits > 0) {
+                unplugHits++;
+                if (unplugHits >= 2) {
+                    active = true;
+                    unplugHits = 0;
+                    unplugAt = t;
+                    promptAt = t + UNPLUG_GRACE_MS;
+                    shutdownAt = promptAt + PROMPT_GRACE_MS;
+                    L.i("检测到拔电（连续 2 轮确认未插电），5 分钟后将提示关机");
+                }
             }
             wasCharging = now;
         }
     }
 
-    /** 是否正在充电：遍历 power_supply 各节点 status，任一含 Charging 即充电。 */
+    /**
+     * v83: 是否「插着电源」。
+     * 满电 100% 后系统会停充：status 从 Charging 变 Full / Not charging，online 也可能变 0，
+     * 旧逻辑只看 *Charging*，会把满电停充误判成拔电 → 5 分钟后关机。
+     * 现在满足任一条件即算插着电：
+     *   - 任一 power_supply 的 online == 1（Mains/USB/Wireless 在位）；
+     *   - 任一 status 含 Charging；
+     *   - 任一 status == Full（满电停充，仍然插着）；
+     *   - 没有可读的 online 节点时，status == Not charging 也算插着（华为等关停充电路径仍插电）。
+     */
     public static boolean charging() {
         try {
             java.io.File root = new java.io.File("/sys/class/power_supply");
             java.io.File[] dirs = root.listFiles();
             if (dirs != null) {
+                boolean anyOnlineOn = false;
+                boolean anyCharging = false, anyFull = false, anyNotCharging = false, anyDischarging = false;
                 for (java.io.File d : dirs) {
+                    java.io.File online = new java.io.File(d, "online");
+                    if (online.exists()) {
+                        String on = readSmall(online);
+                        if ("1".equals(on)) anyOnlineOn = true;
+                    }
                     java.io.File st = new java.io.File(d, "status");
-                    if (!st.exists()) continue;
-                    String v = readSmall(st);
-                    if (v != null && v.contains("Charging")) return true;
+                    if (st.exists()) {
+                        String v = readSmall(st);
+                        if (v != null) {
+                            if (v.contains("Charging")) anyCharging = true;
+                            else if ("Full".equals(v)) anyFull = true;
+                            else if ("Not charging".equals(v)) anyNotCharging = true;
+                            else if (v.contains("Discharging")) anyDischarging = true;
+                        }
+                    }
                 }
+                // v83b: 优先级 —— 充电中 > online=1 > Full > 明确 Discharging=拔电 > Not charging(停充但插着) > 其余
+                if (anyCharging) return true;
+                if (anyOnlineOn) return true;
+                if (anyFull) return true;
+                if (anyDischarging) return false;
+                if (anyNotCharging) return true;
+                return false;
             }
         } catch (Throwable ignored) {}
         // 兜底：直接读失败时走 shell
         try {
-            String cmd = "for d in /sys/class/power_supply/*/; do s=$(cat $d/status 2>/dev/null); "
-                    + "case \"$s\" in *Charging*) echo Y; break;; esac; done";
+            String cmd = "for d in /sys/class/power_supply/*/; do "
+                    + "o=$(cat $d/online 2>/dev/null); s=$(cat $d/status 2>/dev/null); "
+                    + "case \"$o\" in 1) echo Y; exit 0;; esac; "
+                    + "case \"$s\" in *Charging*|Full|*Not*charging*) echo Y; exit 0;; esac; "
+                    + "done";
             String out = Shell.exec(cmd, 4000);
             return out != null && out.contains("Y");
         } catch (Throwable t) {

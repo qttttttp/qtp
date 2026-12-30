@@ -384,11 +384,18 @@ public class MainActivity extends Activity {
         // 6) 日志区（占满剩余高度）
         log = new TextView(this);
         log.setTextSize(11);
-        log.setTextIsSelectable(true);
-        // 光灵不必被焦点选中（否则方向键会被它抢走）
+        // v82: 日志区不抢焦点 —— setTextIsSelectable 会把 TextView 变成可聚焦/可点击，
+        // 遥控器方向键就会被日志抢走，这里改为只读不可聚焦，滚动由 logSv 自己处理。
+        log.setTextIsSelectable(false);
         log.setFocusable(false);
         log.setFocusableInTouchMode(false);
+        log.setClickable(false);
+        log.setLongClickable(false);
+        log.setMovementMethod(null);
         logSv = new ScrollView(this);
+        logSv.setFocusable(false);
+        logSv.setFocusableInTouchMode(false);
+        logSv.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         logSv.addView(log, new ScrollView.LayoutParams(-1, -2));
         if (land) {
             int colH = (int) (getResources().getDisplayMetrics().heightPixels * 0.82f);
@@ -399,14 +406,23 @@ public class MainActivity extends Activity {
             root.addView(logSv, new LinearLayout.LayoutParams(-1, 0, 1));
             setContentView(root);
         }
-        // 进入界面后让方向键立即可用：退出触摸模式，并把焦点放到第一个按钮上
-        // （否则按方向键无任何响应）。
-        root.setFocusableInTouchMode(true);
+        // v82: 根容器不再设为可聚焦，避免焦点被 root 抢走（按钮自己 focusableInTouchMode 即可）。
+        root.setFocusable(false);
+        root.setFocusableInTouchMode(false);
         // 焦点放到第一个按钮（放在 root/布局上方向键可能不响应）
         try {
             if (modeBtn != null) modeBtn.requestFocus();
             else root.requestFocus();
         } catch (Throwable ignored) {}
+        // v82: 布局完成后若焦点不在按钮上，强制拉回第一个按钮
+        root.post(new Runnable() { public void run() {
+            try {
+                if (modeBtn != null) {
+                    View f = getCurrentFocus();
+                    if (!(f instanceof Button)) modeBtn.requestFocus();
+                }
+            } catch (Throwable ignored) {}
+        }});
         // 保持屏幕常亮：日志里出现过「front app goes to D screen off」后立刻被 hibernation
         // 判为不可见并 doze，导致端口被 close sockets。App 在前台期间不让屏幕熄灭，
         // 既避开这条链路，也方便用户在电视上盯日志。
@@ -436,9 +452,15 @@ public class MainActivity extends Activity {
                 || kc == android.view.KeyEvent.KEYCODE_ENTER;
         if (!isDpad) return super.dispatchKeyEvent(e);
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
-            // 输入框有焦点时放行（否则方向键移不了文字光标）
+            // v82: 输入框只在左右/确认时放行；上下键可把焦点移回按钮区
             View cf0 = getCurrentFocus();
-            if (cf0 instanceof EditText) return super.dispatchKeyEvent(e);
+            if (cf0 instanceof EditText) {
+                if (kc == android.view.KeyEvent.KEYCODE_DPAD_UP
+                        || kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                    try { if (moveFocusByKey(kc)) return true; } catch (Throwable ignored) {}
+                }
+                return super.dispatchKeyEvent(e);
+            }
             try {
                 if (moveFocusByKey(kc)) return true;
             } catch (Throwable ignored) {}
@@ -463,24 +485,24 @@ public class MainActivity extends Activity {
             vis.get(0).requestFocus();
             return true;
         }
-        // 当前按钮中心（无焦点时取第一个）
-        int left = -1, top = -1, right = -1, bottom = -1;
-        int wi = 0;
-        for (int i = 0; i < vis.size(); i++) {
-            if (vis.get(i) == cf) wi = i;
+        // v82: 当前焦点中心直接取 getCurrentFocus() 的实际坐标（焦点可能不在按钮上，
+        // 例如落在日志区、根容器、EditText 上时，之前的 wi=0 默认值会把方向键吞掉）。
+        int ccx = -1, ccy = -1;
+        if (cf != null && cf.getWidth() > 0 && cf.getHeight() > 0) {
+            int[] cl = new int[2];
+            cf.getLocationOnScreen(cl);
+            ccx = cl[0] + cf.getWidth() / 2;
+            ccy = cl[1] + cf.getHeight() / 2;
         }
-        Button curBtn = vis.get(wi);
-        int cx = (curBtn.getLeft() + curBtn.getRight()) / 2;
-        int cy = (curBtn.getTop() + curBtn.getBottom()) / 2;
-        // 统一用屏幕坐标比较
-        int[] cl = new int[2]; curBtn.getLocationOnScreen(cl);
-        int ccx = cl[0] + curBtn.getWidth() / 2;
-        int ccy = cl[1] + curBtn.getHeight() / 2;
+        if (ccx < 0) {
+            vis.get(0).requestFocus();
+            return true;
+        }
         int best = -1;
         double bestScore = Double.MAX_VALUE;
         for (int i = 0; i < vis.size(); i++) {
-            if (i == wi) continue;
             Button b = vis.get(i);
+            if (b == cf) continue;
             int[] l = new int[2]; b.getLocationOnScreen(l);
             int bx = l[0] + b.getWidth() / 2;
             int by = l[1] + b.getHeight() / 2;
@@ -561,6 +583,9 @@ public class MainActivity extends Activity {
 
     /** 编辑分类广播 Intent 配置：输入法 / 播放器两分类，含预设按钮一键填入、可改后保存。 */
     private void showExtImeDialog() {
+        // v81: 广播弹窗按钮换行 + 加宽加高
+        final boolean dlgLand = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         final int[] cat = {0};   // 0=输入法 1=播放器
         final android.widget.LinearLayout root = new android.widget.LinearLayout(this);
         root.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -569,6 +594,9 @@ public class MainActivity extends Activity {
 
         // 分类切换按钮
         final Button catBtn = new Button(this);
+        catBtn.setSingleLine(false);
+        catBtn.setMaxLines(2);
+        catBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
         final EditText cfgEt = new EditText(this);
         cfgEt.setGravity(android.view.Gravity.TOP);
         cfgEt.setMinLines(8);
@@ -589,6 +617,9 @@ public class MainActivity extends Activity {
         autoPlayBtn.setText("剪贴板视频自动播放："
                 + (Prefs.clipVideoAutoPlay(this) ? "开" : "关") + "  ▼点击切换");
         autoPlayBtn.setTextSize(11);
+        autoPlayBtn.setSingleLine(false);
+        autoPlayBtn.setMaxLines(2);
+        autoPlayBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
         // 载入当前分类配置到编辑框（播放器空串时用默认模板）
         class Helpers {
@@ -616,13 +647,18 @@ public class MainActivity extends Activity {
                     b.setText(nm);
                     b.setTextSize(11);
                     b.setLayoutParams(cell());
+                    b.setSingleLine(false);
+                    b.setMaxLines(3);
+                    b.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     b.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
                             cfgEt.setText(ExternalIme.presetCfg(nm));
                             toast("已填入「" + nm + "」模板，可修改后保存");
                         }
                     });
-                    presetRow.addView(b, cell());
+                    presetRow.addView(b, dlgLand
+                            ? new LinearLayout.LayoutParams(dp(104), dp(64))
+                            : cell());
                 }
             }
             void applyCat() {
@@ -651,9 +687,7 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(cfgEt, new ScrollView.LayoutParams(-1, -2));
 
-        // v80: 横屏两栏 —— 左列分类/预设/自动播放按钮，右列广播说明 + 编辑区（说明调到右侧，避免横屏看不到参数和编辑内容）
-        boolean dlgLand = getResources().getConfiguration().orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        // v80: 横屏两栏 —— 左列分类/预设/自动播放按钮，右列广播说明 + 编辑区
         if (dlgLand) {
             int scrH = getResources().getDisplayMetrics().heightPixels;
             int bodyH = Math.max(dp(200), Math.min((int) (scrH * 0.62f), dp(460)));
@@ -663,14 +697,14 @@ public class MainActivity extends Activity {
             left.setOrientation(LinearLayout.VERTICAL);
             LinearLayout right = new LinearLayout(this);
             right.setOrientation(LinearLayout.VERTICAL);
-            left.addView(catBtn, rowFull());
+            left.addView(catBtn, new LinearLayout.LayoutParams(-1, dp(64)));
             android.widget.HorizontalScrollView phs = new android.widget.HorizontalScrollView(this);
             phs.setHorizontalScrollBarEnabled(false);
             phs.setClipChildren(false);
             phs.setClipToPadding(false);
             phs.addView(presetRow);
-            left.addView(phs, rowFull());
-            left.addView(autoPlayBtn, rowFull());
+            left.addView(phs, new LinearLayout.LayoutParams(-1, dp(72)));
+            left.addView(autoPlayBtn, new LinearLayout.LayoutParams(-1, dp(72)));
             right.addView(tip, new android.widget.LinearLayout.LayoutParams(-1, -2));
             right.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
             LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, -1, 1f);
@@ -680,9 +714,9 @@ public class MainActivity extends Activity {
             body.addView(right, lpR);
             root.addView(body, new android.widget.LinearLayout.LayoutParams(-1, bodyH));
         } else {
-            root.addView(catBtn, rowFull());
-            root.addView(presetRow, rowFull());
-            root.addView(autoPlayBtn, rowFull());
+            root.addView(catBtn, lp(-1, dp(56), 0, 0, 0, dp(4)));
+            root.addView(presetRow, lp(-1, dp(56), 0, 0, 0, dp(4)));
+            root.addView(autoPlayBtn, lp(-1, dp(56), 0, 0, 0, dp(4)));
             root.addView(tip, new android.widget.LinearLayout.LayoutParams(-1, -2));
             root.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
         }
@@ -727,11 +761,7 @@ public class MainActivity extends Activity {
         try {
             View f = getCurrentFocus();
             if (f == null) {
-                View rootV = findViewById(android.R.id.content);
-                if (rootV != null) {
-                    rootV.setFocusableInTouchMode(true);
-                    rootV.requestFocus();
-                }
+                if (modeBtn != null) modeBtn.requestFocus();
             }
         } catch (Throwable ignored) {}
         refresh();
