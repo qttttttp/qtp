@@ -245,9 +245,7 @@ jobs:
           name: ht-server-apk
           path: |
             dist/htserver-normal-release-signed.apk
-            dist/htserver-normal-release-unsigned.apk
             dist/htserver-desktop-release-signed.apk
-            dist/htserver-desktop-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -292,11 +290,9 @@ jobs:
         run: |
           TAG="${TAG}"
           APK1="dist/htserver-normal-release-signed.apk"
-          APK2="dist/htserver-normal-release-unsigned.apk"
           APK3="dist/htserver-desktop-release-signed.apk"
-          APK4="dist/htserver-desktop-release-unsigned.apk"
           FILES=""
-          for f in "$APK1" "$APK2" "$APK3" "$APK4"; do [ -f "$f" ] && FILES="$FILES $f"; done
+          for f in "$APK1" "$APK3"; do [ -f "$f" ] && FILES="$FILES $f"; done
           echo "创建发行版 $TAG : $FILES"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $FILES --clobber

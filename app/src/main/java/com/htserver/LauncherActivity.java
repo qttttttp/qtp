@@ -11,6 +11,10 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -751,12 +755,15 @@ public class LauncherActivity extends Activity {
 
     /** v55: 大图标 —— 卡通背景铺满，应用图标缩小放左下角，名称靠下居中；获焦蓝色高亮框。 */
     View tileBtn(Tile t) {
-        FrameLayout box = new FrameLayout(this);
+        RoundedBox box = new RoundedBox(this, 18f);
         box.setFocusable(true);
         box.setFocusableInTouchMode(true);
         box.setClickable(true);
         box.setLongClickable(true);
         box.setBackgroundDrawable(tileBgState());
+        box.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            public void onFocusChange(View v, boolean has) { v.invalidate(); }
+        });
 
         android.widget.ImageView bgv = new android.widget.ImageView(this);
         bgv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
@@ -806,22 +813,64 @@ public class LauncherActivity extends Activity {
         return box;
     }
 
-    /** v55: 大图标状态背景：未选中透明（露出卡通背景图），获焦/按下显示蓝色描边高亮。 */
+    /** v62: 大图标背景：始终透明（选中不变色）；选中/按下的边框阴影由 RoundedBox 自己画。 */
     android.graphics.drawable.Drawable tileBgState() {
-        StateListDrawable sd = new StateListDrawable();
-        GradientDrawable fi = new GradientDrawable();
-        fi.setColor(0x553B82F6);
-        fi.setCornerRadius(dp(18));
-        GradientDrawable f = new GradientDrawable();
-        f.setColor(0x00000000);
-        f.setCornerRadius(dp(18));
-        f.setStroke(dp(4), 0xFF3B82F6);
-        sd.addState(new int[]{android.R.attr.state_focused},
-                new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{fi, f}));
-        sd.addState(new int[]{android.R.attr.state_pressed},
-                new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{fi, f}));
-        sd.addState(new int[]{}, new android.graphics.drawable.ColorDrawable(0x00000000));
-        return sd;
+        return new android.graphics.drawable.ColorDrawable(0x00000000);
+    }
+
+    /** v62: 圆角容器 —— 裁剪子视图四角（圆角大图标）+ 选中时画边框阴影（不改底色）。 */
+    static class RoundedBox extends FrameLayout {
+        final float radius;
+        final float d;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF rf = new RectF();
+
+        RoundedBox(android.content.Context c, float radiusDp) {
+            super(c);
+            d = getResources().getDisplayMetrics().density;
+            radius = radiusDp * d;
+            p.setStyle(Paint.STYLE_STROKE);
+            setWillNotDraw(false);
+            try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
+        }
+
+        @Override
+        public void setPressed(boolean pressed) {
+            super.setPressed(pressed);
+            invalidate();
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) { super.dispatchDraw(canvas); return; }
+            canvas.save();
+            Path path = new Path();
+            path.addRoundRect(new RectF(0, 0, w, h), radius, radius, Path.Direction.CW);
+            canvas.clipPath(path);
+            super.dispatchDraw(canvas);
+            canvas.restore();
+
+            boolean focused = isFocused() || isPressed();
+            if (focused) {
+                // 边框阴影：外发光（半透明描边多层叠加）+ 亮蓝描边，中心保持原背景图不变色
+                float inset = d * 1.5f;
+                for (int k = 5; k >= 1; k--) {
+                    float grow = d * k * 1.4f;
+                    rf.set(inset - grow, inset - grow, w - inset + grow, h - inset + grow);
+                    p.setStrokeWidth(d * 1.4f);
+                    p.setColor(0x2A000000);
+                    canvas.drawRoundRect(rf, radius + grow, radius + grow, p);
+                }
+                rf.set(inset, inset, w - inset, h - inset);
+                p.setStrokeWidth(d * 2.5f);
+                p.setColor(0xFF3B82F6);
+                p.setShadowLayer(d * 5f, 0f, 0f, 0x993B82F6);
+                canvas.drawRoundRect(rf, radius, radius, p);
+                p.clearShadowLayer();
+            }
+        }
     }
 
     Button plainTileBtn(String label, boolean accent, int sp2) {
