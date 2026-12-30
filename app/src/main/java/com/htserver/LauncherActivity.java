@@ -98,6 +98,10 @@ public class LauncherActivity extends Activity {
             "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%BB%BC%E8%89%BA&page_limit=8&page_start=0"        // 综艺
     };
     static final int POSTER_PER_TYPE = 6;
+    /** v70: 内置在 res/drawable-nodpi 的 24 张影视海报（缓存文件也没时的最终兜底） */
+    static final int[] POSTER_RES = {
+            R.drawable.ht_poster_01, R.drawable.ht_poster_02, R.drawable.ht_poster_03, R.drawable.ht_poster_04, R.drawable.ht_poster_05, R.drawable.ht_poster_06, R.drawable.ht_poster_07, R.drawable.ht_poster_08, R.drawable.ht_poster_09, R.drawable.ht_poster_10, R.drawable.ht_poster_11, R.drawable.ht_poster_12, R.drawable.ht_poster_13, R.drawable.ht_poster_14, R.drawable.ht_poster_15, R.drawable.ht_poster_16, R.drawable.ht_poster_17, R.drawable.ht_poster_18, R.drawable.ht_poster_19, R.drawable.ht_poster_20, R.drawable.ht_poster_21, R.drawable.ht_poster_22, R.drawable.ht_poster_23, R.drawable.ht_poster_24
+    };
     /** v65: 兜底海报（B 站榜单封面，http 直链）。Android 4.4 的 TLS 握不上 https，接口常抓不到，
      *  用这份静态列表保证首次打开也能显示海报；接口若成功会自动替换。 */
     static final String[] POSTER_FALLBACK = {
@@ -171,10 +175,11 @@ public class LauncherActivity extends Activity {
             Prefs.setUserStopped(this, false);
             if (HtService.get() == null) HtService.start(this);
         } catch (Throwable ignored) {}
+        // v70: 必须在 buildUi()（内部会 renderTiles）之前载入海报缓存，否则首屏取不到影视底图
+        loadPosterCache();
         buildUi();
         installImmersiveWatch();
         enterImmersive();
-        loadPosterCache();
         ensurePosters();
         ui.postDelayed(autoRunRunnable, 800L);
         ui.post(clockRunnable);
@@ -815,10 +820,8 @@ public class LauncherActivity extends Activity {
         box.setFocusableInTouchMode(true);
         box.setClickable(true);
         box.setLongClickable(true);
-        box.setBackgroundDrawable(glowBg(0x00000000, 0xFF3B82F6, dp(10)));
-        box.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            public void onFocusChange(View v, boolean has) { v.invalidate(); }
-        });
+        // v70: 背景透明（发光由 RoundedBox 自己在内容外沿画，避免两层叠加）
+        box.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
 
         android.widget.ImageView bgv = new android.widget.ImageView(this);
         bgv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
@@ -830,13 +833,20 @@ public class LauncherActivity extends Activity {
             } catch (Throwable ignored) {}
         }
         if (!bgSet) {
-            // v64: 未设自定义背景时，优先用网络影视海报；取不到回落内置动物卡通图
+            // v70: 自定义背景 -> 网络缓存海报 -> 内置 drawable 海报 -> 动物卡通
+            int slot = tiles.indexOf(t) >= 0 ? tiles.indexOf(t) : tileBgIndex(t);
             String pp = null;
-            try { pp = posterFor(tiles.indexOf(t) >= 0 ? tiles.indexOf(t) : tileBgIndex(t)); } catch (Throwable ignored) {}
+            try { pp = posterFor(slot); } catch (Throwable ignored) {}
             if (pp != null) {
                 try {
                     android.graphics.drawable.Drawable d2 = android.graphics.drawable.Drawable.createFromPath(pp);
                     if (d2 != null) { bgv.setImageDrawable(d2); bgSet = true; }
+                } catch (Throwable ignored) {}
+            }
+            if (!bgSet && POSTER_RES.length > 0) {
+                try {
+                    bgv.setImageResource(POSTER_RES[Math.abs(slot) % POSTER_RES.length]);
+                    bgSet = true;
                 } catch (Throwable ignored) {}
             }
             if (!bgSet) bgv.setImageResource(TILE_BGS[tileBgIndex(t)]);
@@ -899,17 +909,21 @@ public class LauncherActivity extends Activity {
     /** v67: 圆角容器 —— 只负责把子视图（卡通/海报底图 + 图标 + 名称）裁成圆角；
      *  选中发光阴影已改由背景 GlowDrawable（glowBg）绘制，这里不再自行画光。 */
     /** v69: 圆角容器 —— 裁剪四角圆角 + 焦点时在圆角内部画「向内渐淡」的发光阴影（靠圆角自动过渡，不再被外框直线裁断）。 */
+    /** v70: 圆角容器 —— 内容裁成圆角并四周留出光晕边距；焦点/按下时从圆角边缘向外画「雾状」光晕。 */
     static class RoundedBox extends FrameLayout {
         final float radius;
         final float d;
         final Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rf = new RectF();
         final Path path = new Path();
+        final int pad;
 
         RoundedBox(android.content.Context c, float radiusDp) {
             super(c);
             d = getResources().getDisplayMetrics().density;
             radius = radiusDp * d;
+            pad = Math.round(d * 8f);   // 外留给光晕扩散的宽度
+            setPadding(pad, pad, pad, pad);
             gp.setStyle(Paint.Style.STROKE);
             setWillNotDraw(false);
             try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
@@ -927,31 +941,35 @@ public class LauncherActivity extends Activity {
             int h = getHeight();
             if (w <= 0 || h <= 0) { super.dispatchDraw(canvas); return; }
 
+            // 内容区 = 去掉 padding 的矩形
+            float l = pad, t = pad, r = w - pad, bb = h - pad;
+            if (r <= l || bb <= t) { super.dispatchDraw(canvas); return; }
+
             path.reset();
-            path.addRoundRect(new RectF(0, 0, w, h), radius, radius, Path.Direction.CW);
+            path.addRoundRect(new RectF(l, t, r, bb), radius, radius, Path.Direction.CW);
+
+            // 1) 内容（子视图已按 padding 布局，直接裁圆角绘制）
             canvas.save();
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
 
-            // v69: 发光阴影——裁剪在圆角内部画，从边框向中心渐淡；贴着圆角自然过渡、不外溢成硬边
+            // 2) 雾状外发光：从圆角边缘逐层向外扩散，越往外越淡、越模糊
             if (isFocused() || isPressed()) {
-                canvas.save();
-                canvas.clipPath(path);
-                // 第 1 层：贴边强光（宽描边 + 大模糊），被圆角路径裁剪后只剩内半侧柔光
-                gp.setStrokeWidth(d * 5f);
-                gp.setColor(0xAA3B82F6);
-                gp.setShadowLayer(d * 9f, 0f, 0f, 0xFF3B82F6);
-                rf.set(d * 1.0f, d * 1.0f, w - d * 1.0f, h - d * 1.0f);
-                canvas.drawRoundRect(rf, radius - d * 0.6f, radius - d * 0.6f, gp);
-                // 第 2 层：稍靠内一层更淡的晕，让过渡更平滑（靠近中心渐隐）
-                gp.setStrokeWidth(d * 3.0f);
-                gp.setColor(0x553B82F6);
-                gp.setShadowLayer(d * 13f, 0f, 0f, 0x883B82F6);
-                rf.set(d * 3.0f, d * 3.0f, w - d * 3.0f, h - d * 3.0f);
-                canvas.drawRoundRect(rf, Math.max(1f, radius - d * 2.0f), Math.max(1f, radius - d * 2.0f), gp);
+                int layers = 8;
+                float padF = pad;
+                for (int k = layers; k >= 1; k--) {
+                    float grow = padF * k / layers;                 // 外扩距离（逐层变大）
+                    float alpha = 70f * (float) Math.pow(0.70, k);   // 指数衰减 → 雾感
+                    gp.setStrokeWidth(d * (2.0f + k * 1.5f));
+                    gp.setColor((((int) Math.max(3, alpha)) << 24) | 0x3B82F6);
+                    gp.setShadowLayer(d * (3.5f + k * 1.8f), 0f, 0f,
+                            (((int) Math.max(5, alpha * 1.6f)) << 24) | 0x3B82F6);
+                    rf.set(l - grow, t - grow, r + grow, bb + grow);
+                    float rr = radius + grow * 0.85f;
+                    canvas.drawRoundRect(rf, rr, rr, gp);
+                }
                 gp.clearShadowLayer();
-                canvas.restore();
             }
         }
     }
