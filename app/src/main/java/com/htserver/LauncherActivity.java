@@ -1371,7 +1371,7 @@ public class LauncherActivity extends Activity {
         cur.get(fi0)[1] = sb.toString();
         saveFolders(cur);
         toast("已移出目录");
-        exitFolderView();
+        refreshDrawerIfOpen();
         List<String[]> after = loadFolders();
         if (fi0 < after.size() && after.get(fi0)[1].trim().length() > 0) showFolder(fi0);
     }
@@ -1446,7 +1446,7 @@ public class LauncherActivity extends Activity {
                                     if (nn.length() == 0) return;
                                     List<String[]> cur = loadFolders();
                                     if (fi < cur.size()) cur.get(fi)[0] = nn;
-                                    saveFolders(cur); invalidateDrawer(); openDrawer();
+                                    saveFolders(cur); refreshDrawerIfOpen();
                                 }
                             }).setNegativeButton("取消", null).show();
                     hideImeUntilClick(dlg);
@@ -1475,13 +1475,13 @@ public class LauncherActivity extends Activity {
                                         }
                                         cc.get(fi)[1] = sb.toString();
                                     }
-                                    saveFolders(cc); invalidateDrawer(); openDrawer();
+                                    saveFolders(cc); refreshDrawerIfOpen();
                                 }
                             }).setNegativeButton("取消", null).show();
                 } else if (w == 2) {
                     List<String[]> cur = loadFolders();
                     if (fi < cur.size()) cur.remove(fi);
-                    saveFolders(cur); invalidateDrawer(); openDrawer();
+                    saveFolders(cur); refreshDrawerIfOpen();
                     toast("已删除目录");
                 }
             }
@@ -1545,11 +1545,25 @@ public class LauncherActivity extends Activity {
 
     /** v56: 应用列表变化（卸载/安装）后清掉抽屉缓存，下次打开重新分批加载 */
     void invalidateDrawer() {
+        // v84: 目录视图状态一并与缓存一起复位（否则残留的 savedFolder* 会把抽屉刷成空白）
+        openFolderIdx = -1;
+        savedFolderCells = null;
+        savedFolderApps = null;
+        savedFolderBox = null;
+        savedFolderLoaded = 0;
+        if (dTitle != null) dTitle.setText("全部应用");
         drawerApps = null;
         drawerLoaded = 0;
         drawerBox = null;
         drawerCells.clear();
         if (drawerScroll != null) drawerScroll.removeAllViews();
+    }
+
+    /** v84: 抽屉正开着时，改完目录立即重建刷新；没开着就等下次打开自然重建。 */
+    void refreshDrawerIfOpen() {
+        boolean open = drawer != null && drawer.getVisibility() == View.VISIBLE;
+        invalidateDrawer();
+        if (open) openDrawer();
     }
 
     void closeDrawer() {
@@ -1925,7 +1939,7 @@ public class LauncherActivity extends Activity {
                         }
                         if (!found) fs.add(new String[]{name, pkg});
                         saveFolders(fs);
-                        invalidateDrawer();
+                        refreshDrawerIfOpen();
                         toast("已放入目录「" + name + "」");
                     }
                 }).setNegativeButton("取消", null).show();
@@ -1954,7 +1968,7 @@ public class LauncherActivity extends Activity {
                     }
                 }
                 saveFolders(cur);
-                invalidateDrawer();
+                refreshDrawerIfOpen();
                 toast("已移入目录「" + name + "」");
             }
         }).setNegativeButton("取消", null).show();
