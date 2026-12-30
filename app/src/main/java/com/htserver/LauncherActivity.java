@@ -63,6 +63,7 @@ public class LauncherActivity extends Activity {
     LinearLayout drawer;
     ScrollView drawerScroll;
     int cols = 4;
+    static final int TILE_PAD_DP = 12;   // v75: 大图标外圈给光晕的边距
     /** v55: 10 张卡通背景，随机分配给大图标 */
     static final int[] TILE_BGS = {
             R.drawable.ht_tile_01_lion, R.drawable.ht_tile_02_tiger, R.drawable.ht_tile_03_fox,
