@@ -857,6 +857,17 @@ public class LauncherActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
+        // v68: 名称区底部遮罩 —— 中间深、向左右两边渐隐的半透明渐变，保证文字可读
+        View scrim = new View(this);
+        GradientDrawable gd = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0x00000000, 0x99000000, 0xCC000000, 0x99000000, 0x00000000});
+        scrim.setBackgroundDrawable(gd);
+        FrameLayout.LayoutParams slp2 = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(46));
+        slp2.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        box.addView(scrim, slp2);
+
         TextView tv = new TextView(this);
         tv.setText(t.name == null ? "" : t.name);
         tv.setTextColor(0xFFFFFFFF);
@@ -915,11 +926,12 @@ public class LauncherActivity extends Activity {
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
-            // v67: 背景的发光层要在子视图（底图）之上再画一次，否则会被海报底图盖住
+            // v68: 焦点时把纯发光层画在子视图之上（背景先画会被底图盖住）
             if (isFocused() || isPressed()) {
                 try {
                     android.graphics.drawable.Drawable bg = getBackground();
-                    if (bg != null) bg.draw(canvas);
+                    if (bg instanceof GlowDrawable) ((GlowDrawable) bg).drawGlowOnly(canvas);
+                    else if (bg != null) bg.draw(canvas);
                 } catch (Throwable ignored) {}
             }
         }
@@ -1751,8 +1763,37 @@ public class LauncherActivity extends Activity {
     }
 
     /** v64: 读本地已缓存的海报文件列表（按文件名排序）。 */
+    /** v68: 首启把 assets/posters 里的 24 张最新海报拷到私有目录（离线可用，4.4 也能用）。 */
+    void seedPostersFromAssets() {
+        try {
+            java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
+            if (!dir.exists()) dir.mkdirs();
+            java.io.File marker = new java.io.File(dir, ".seeded_v68");
+            if (marker.exists()) return;
+            String[] names = getAssets().list("posters");
+            if (names == null || names.length == 0) return;
+            int n = 0;
+            for (String nm : names) {
+                if (!nm.endsWith(".jpg")) continue;
+                java.io.File dst = new java.io.File(dir, nm);
+                if (dst.isFile() && dst.length() > 4096) { n++; continue; }
+                java.io.InputStream in = getAssets().open("posters/" + nm);
+                java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
+                byte[] buf = new byte[16384];
+                int r;
+                while ((r = in.read(buf)) > 0) o.write(buf, 0, r);
+                in.close(); o.flush(); o.close();
+                n++;
+            }
+            java.io.FileOutputStream m = new java.io.FileOutputStream(marker);
+            m.write("1".getBytes()); m.close();
+            L.i("海报: 从 assets 种入 " + n + " 张");
+        } catch (Throwable t) { L.i("海报 seed 失败: " + t); }
+    }
+
     void loadPosterCache() {
         try {
+            seedPostersFromAssets();
             java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
             posterFiles.clear();
             if (!dir.isDirectory()) return;
@@ -1778,6 +1819,9 @@ public class LauncherActivity extends Activity {
     /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
     void ensurePosters() {
         if (posterLoading) return;
+        // v68: 4.4(API19) 的 TLS 握不上 hdslb 的 HTTPS，而接口 http 又会 307 跳 https；
+        //      这类设备直接用 assets 内置的 24 张最新海报，不再反复联网重试。
+        if (android.os.Build.VERSION.SDK_INT < 21) return;
         if (posterFiles.size() >= 8) return;   // 已有缓存，不再拉
         posterLoading = true;
         posterThread = new Thread(new Runnable() { public void run() {
