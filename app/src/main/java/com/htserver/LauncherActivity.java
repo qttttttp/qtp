@@ -775,7 +775,7 @@ public class LauncherActivity extends Activity {
 
     /** v55: 大图标 —— 卡通背景铺满，应用图标缩小放左下角，名称靠下居中；获焦蓝色高亮框。 */
     View tileBtn(Tile t) {
-        RoundedBox box = new RoundedBox(this, 10f);
+        RoundedBox box = new RoundedBox(this, 22f);
         box.setFocusable(true);
         box.setFocusableInTouchMode(true);
         box.setClickable(true);
@@ -863,7 +863,7 @@ public class LauncherActivity extends Activity {
     /** v67: 圆角容器 —— 只负责把子视图（卡通/海报底图 + 图标 + 名称）裁成圆角；
      *  选中发光阴影已改由背景 GlowDrawable（glowBg）绘制，这里不再自行画光。 */
     /** v69: 圆角容器 —— 裁剪四角圆角 + 焦点时在圆角内部画「向内渐淡」的发光阴影（靠圆角自动过渡，不再被外框直线裁断）。 */
-    /** v71: 圆角容器 —— 内容裁成圆角（四周留出 14dp 光晕区）；焦点/按下时从圆角边缘向外画「雾状」光晕。 */
+    /** v73: 圆角卡片（22dp）—— 先画「实体圆角矩形 + 大模糊阴影」形成外扩雾光，再把内容裁圆角盖上去。 */
     static class RoundedBox extends FrameLayout {
         final float radius;
         final float d;
@@ -876,9 +876,9 @@ public class LauncherActivity extends Activity {
             super(c);
             d = getResources().getDisplayMetrics().density;
             radius = radiusDp * d;
-            pad = Math.round(d * 14f);   // 光晕扩散区（外扩最大 14dp，最外层几乎透明）
+            pad = Math.round(d * 24f);   // 光晕扩散区
             setPadding(pad, pad, pad, pad);
-            gp.setStyle(Paint.Style.STROKE);
+            gp.setStyle(Paint.Style.FILL);
             setWillNotDraw(false);
             try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
         }
@@ -897,33 +897,29 @@ public class LauncherActivity extends Activity {
             float l = pad, t = pad, r = w - pad, bb = h - pad;
             if (r <= l || bb <= t) { super.dispatchDraw(canvas); return; }
 
+            rf.set(l, t, r, bb);
             path.reset();
-            path.addRoundRect(new RectF(l, t, r, bb), radius, radius, Path.Direction.CW);
+            path.addRoundRect(rf, radius, radius, Path.Direction.CW);
 
-            // 内容：裁圆角
+            // 1) 焦点/按下：先用「圆角矩形 + 大模糊阴影」堆出向外扩散、越远越淡的雾光
+            //    （画在内容之下，实心部分会被内容盖住，只剩外扩的模糊阴影可见）
+            if (isFocused() || isPressed()) {
+                int layers = 6;
+                for (int k = layers; k >= 1; k--) {
+                    float blur = d * (3f + k * 3.2f);        // 3dp → 22dp 逐层更糊
+                    int alpha = (int) (70f * Math.exp(-(k - 1) / 2.4));  // 70 → 5
+                    gp.setColor(((Math.max(3, alpha)) << 24) | 0x60A5FA);
+                    gp.setShadowLayer(blur, 0f, 0f, ((Math.max(4, alpha + 30)) << 24) | 0x3B82F6);
+                    canvas.drawRoundRect(rf, radius, radius, gp);
+                }
+                gp.clearShadowLayer();
+            }
+
+            // 2) 内容：裁成圆角后盖上去（圆角 22dp，明显是圆角卡片不是方块）
             canvas.save();
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
-
-            // 雾状外发光：从边缘向外，12 层指数衰减 + 大模糊，最外层在视图边界前淡到看不见
-            if (isFocused() || isPressed()) {
-                int layers = 12;
-                float padF = pad;
-                for (int k = layers; k >= 1; k--) {
-                    float grow = padF * k / layers;
-                    // 指数衰减：k=1(最贴边) 强，k=12(最外) 几乎为 0
-                    float alpha = 120f * (float) Math.exp(-(k - 1) / 3.2);
-                    gp.setStrokeWidth(d * (1.6f + grow * 0.55f));
-                    gp.setColor((((int) Math.max(2, alpha)) << 24) | 0x3B82F6);
-                    gp.setShadowLayer(d * (5f + grow * 1.1f), 0f, 0f,
-                            (((int) Math.max(3, alpha * 1.8f)) << 24) | 0x3B82F6);
-                    rf.set(l - grow, t - grow, r + grow, bb + grow);
-                    float rr = radius + grow * 0.9f;
-                    canvas.drawRoundRect(rf, rr, rr, gp);
-                }
-                gp.clearShadowLayer();
-            }
         }
     }
 
