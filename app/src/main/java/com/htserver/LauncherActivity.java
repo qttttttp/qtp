@@ -884,17 +884,16 @@ public class LauncherActivity extends Activity {
     }
 
     /** v62: 圆角容器 —— 裁剪子视图四角（圆角大图标）+ 选中时画边框阴影（不改底色）。 */
+    /** v67: 圆角容器 —— 只负责把子视图（卡通/海报底图 + 图标 + 名称）裁成圆角；
+     *  选中发光阴影已改由背景 GlowDrawable（glowBg）绘制，这里不再自行画光。 */
     static class RoundedBox extends FrameLayout {
         final float radius;
         final float d;
-        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF rf = new RectF();
 
         RoundedBox(android.content.Context c, float radiusDp) {
             super(c);
             d = getResources().getDisplayMetrics().density;
             radius = radiusDp * d;
-            p.setStyle(Paint.Style.STROKE);
             setWillNotDraw(false);
             try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
         }
@@ -916,29 +915,12 @@ public class LauncherActivity extends Activity {
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
-            return;
-
-            boolean focused = isFocused() || isPressed();
-            if (focused) {
-                // v65: 只要「发光」不要硬边框 —— 沿圆角用多层低透明度描边叠出光晕，
-                // 内层最亮、向外逐层变淡变粗，贴合圆角轮廓。
-                int layers = 7;
-                for (int k = layers; k >= 1; k--) {
-                    float grow = d * k * 1.1f;
-                    rf.set(-grow * 0.2f, -grow * 0.2f, w + grow * 0.2f, h + grow * 0.2f);
-                    p.setStyle(Paint.Style.STROKE);
-                    p.setStrokeWidth(d * (2.0f + k * 1.3f));
-                    int alpha = (int) (110f * (1f - (k - 1) / (float) layers));
-                    p.setColor((Math.max(8, alpha) << 24) | 0x3B82F6);
-                    canvas.drawRoundRect(rf, radius + grow * 0.6f, radius + grow * 0.6f, p);
-                }
-                // 最内层一圈较亮的柔光（不描硬边）
-                rf.set(d * 0.6f, d * 0.6f, w - d * 0.6f, h - d * 0.6f);
-                p.setStrokeWidth(d * 2.0f);
-                p.setColor(0xAA3B82F6);
-                p.setShadowLayer(d * 6f, 0f, 0f, 0xCC3B82F6);
-                canvas.drawRoundRect(rf, radius, radius, p);
-                p.clearShadowLayer();
+            // v67: 背景的发光层要在子视图（底图）之上再画一次，否则会被海报底图盖住
+            if (isFocused() || isPressed()) {
+                try {
+                    android.graphics.drawable.Drawable bg = getBackground();
+                    if (bg != null) bg.draw(canvas);
+                } catch (Throwable ignored) {}
             }
         }
     }
