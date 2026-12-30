@@ -199,6 +199,11 @@ public class LauncherActivity extends Activity {
         super.onResume();
         enterImmersive();
         ui.postDelayed(new Runnable() { public void run() { enterImmersive(); } }, 500L);
+        // v79: 每次打开桌面界面都刷新大图标背景（重新联网拉最新海报）
+        try {
+            loadPosterCache();
+            ensurePosters(true);
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -930,8 +935,8 @@ public class LauncherActivity extends Activity {
                     float rr = radius * outer[i][1];
                     int alpha = (int) outer[i][2];
                     float off = d * outer[i][3];
-                    gp.setColor((alpha << 24) | 0x60A5FA);
-                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 60) << 24) | 0x3B82F6);
+                    gp.setColor((alpha << 24) | 0x5EEAD4);
+                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 60) << 24) | 0x14B8A6);
                     canvas.drawRoundRect(new RectF(rf.left + off, rf.top - off,
                             rf.right - off, rf.bottom + off), rr, rr, gp);
                 }
@@ -957,8 +962,8 @@ public class LauncherActivity extends Activity {
                     float sw = d * inner[i][1];
                     int alpha = (int) inner[i][2];
                     gp.setStrokeWidth(sw);
-                    gp.setColor((alpha << 24) | 0x93C5FD);
-                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 70) << 24) | 0x3B82F6);
+                    gp.setColor((alpha << 24) | 0xA5F3FC);
+                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 70) << 24) | 0x2DD4BF);
                     canvas.drawRoundRect(rf, radius, radius, gp);
                 }
                 gp.clearShadowLayer();
@@ -1796,12 +1801,12 @@ public class LauncherActivity extends Activity {
         try {
             java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
             // v71: 不再内置海报 —— 老版本(<=70)缓存的 24 张内置图作废，清一次，改为联网重新下载
-            if (sp != null && sp.getInt("poster_ver", 0) < 74) {
+            if (sp != null && sp.getInt("poster_ver", 0) < 77) {
                 try {
                     java.io.File[] old = dir.listFiles();
                     if (old != null) for (java.io.File f : old) { try { f.delete(); } catch (Throwable ig) {} }
                 } catch (Throwable ig) {}
-                sp.edit().putInt("poster_ver", 74).commit();
+                sp.edit().putInt("poster_ver", 77).commit();
             }
             posterFiles.clear();
             if (!dir.isDirectory()) return;
@@ -1825,10 +1830,13 @@ public class LauncherActivity extends Activity {
     }
 
     /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
-    void ensurePosters() {
+    void ensurePosters() { ensurePosters(false); }
+
+    /** v79: force=true 时即使已有缓存也重新联网拉最新海报（桌面模式每次打开界面调用）。 */
+    void ensurePosters(final boolean force) {
         if (posterLoading) return;
-        // v74: 缓存数量够了就不再拉（按当前图标数判断）
-        if (posterFiles.size() >= Math.max(tiles.size(), 3)) return;
+        // v74: 缓存数量够了就不再拉（按当前图标数判断）；force 时无视此判断
+        if (!force && posterFiles.size() >= Math.max(tiles.size(), 3)) return;
         posterLoading = true;
         posterThread = new Thread(new Runnable() { public void run() {
             try {
@@ -1868,14 +1876,30 @@ public class LauncherActivity extends Activity {
                 java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
                 if (!dir.exists()) dir.mkdirs();
                 int saved = 0;
+                int skipOk = 0;
                 for (int i = 0; i < merged.size() && i < need; i++) {
                     java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
-                    if (dst.isFile() && dst.length() > 4096) { saved++; continue; }
+                    if (!force && dst.isFile() && dst.length() > 4096) { saved++; continue; }
+                    if (force) { try { dst.delete(); } catch (Throwable ig) {} }
                     byte[] b = httpGetBytes(merged.get(i), "https://movie.douban.com/", 4 * 1024 * 1024);
                     if (b == null || b.length < 4096) continue;
                     java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
                     o.write(b); o.flush(); o.close();
                     saved++;
+                }
+                if (force) {
+                    // 清掉上次多出来的旧海报，避免错位循环
+                    java.io.File[] leftovers = dir.listFiles();
+                    if (leftovers != null) {
+                        for (java.io.File f : leftovers) {
+                            String nm = f.getName();
+                            if (!nm.endsWith(".jpg")) continue;
+                            try {
+                                int idx = Integer.parseInt(nm.substring(0, nm.length() - 4));
+                                if (idx >= need) f.delete();
+                            } catch (Throwable ig) {}
+                        }
+                    }
                 }
                 final boolean ok = saved > 0;
                 L.i("海报下载: 候选 " + merged.size() + " 张，成功 " + saved);
