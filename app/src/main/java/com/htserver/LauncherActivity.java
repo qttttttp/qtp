@@ -63,7 +63,9 @@ public class LauncherActivity extends Activity {
     LinearLayout drawer;
     ScrollView drawerScroll;
     int cols = 4;
-    static final int TILE_PAD_DP = 20;   // v77: 外圈光晕边距（≥最大模糊半径，否则光会被视图裁成方形）
+    static final int TILE_PAD_DP = 20;
+    static final float TILE_ASPECT = 3f / 4f; // v80: 宽:高 = 3:4（海报比例），高度由宽度换算
+    // v77: TILE_PAD_DP = 外圈光晕边距（≥最大模糊半径，否则光会被视图裁成方形）
     /** v55: 10 张卡通背景，随机分配给大图标 */
     static final int[] TILE_BGS = {
             R.drawable.ht_tile_01_lion, R.drawable.ht_tile_02_tiger, R.drawable.ht_tile_03_fox,
@@ -101,6 +103,8 @@ public class LauncherActivity extends Activity {
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
     Thread posterThread;
+    boolean cacheInvalidated = false;   // v80: 首次启动（缓存被清空）标记
+    boolean netWaitRunning = false;     // 等待网络线程是否在跑
     final android.content.BroadcastReceiver wpReceiver = new android.content.BroadcastReceiver() {
         @Override
         public void onReceive(android.content.Context c, android.content.Intent i) {
@@ -118,7 +122,7 @@ public class LauncherActivity extends Activity {
         inst = this;
         enterImmersive();
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
-        tileH = dp(200) + dp(TILE_PAD_DP) * 2; // v75: 补偿光晕边距，内容区仍为 200dp
+        tileH = Math.round(dp(64) / TILE_ASPECT) + dp(TILE_PAD_DP) * 2; // v80: 由 renderTiles 按宽度换算
         tileGap = dp(14);
         try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) {}
         try {
@@ -199,10 +203,11 @@ public class LauncherActivity extends Activity {
         super.onResume();
         enterImmersive();
         ui.postDelayed(new Runnable() { public void run() { enterImmersive(); } }, 500L);
-        // v79: 每次打开桌面界面都刷新大图标背景（重新联网拉最新海报）
+        // v80: 不再每次进桌面都重拉海报；只在还没有缓存时补拉一次
         try {
             loadPosterCache();
-            ensurePosters(true);
+            ensurePosters(cacheInvalidated);
+            cacheInvalidated = false;
         } catch (Throwable ignored) {}
     }
 
@@ -345,7 +350,7 @@ public class LauncherActivity extends Activity {
         StateListDrawable cbg = new StateListDrawable();
         GradientDrawable cbgF = new GradientDrawable();
         cbgF.setShape(GradientDrawable.OVAL);
-        cbgF.setColor(0xFF3B82F6);
+        cbgF.setColor(0xFF2DD4BF);
         GradientDrawable cbgN = new GradientDrawable();
         cbgN.setShape(GradientDrawable.OVAL);
         cbgN.setColor(0xFF1F2937);
@@ -752,6 +757,8 @@ public class LauncherActivity extends Activity {
         // v57: 宽度固定按 5 列铺满（不满 5 个时每格仍为 5 列宽度）
         int cellW = (avail - gap * (maxCols - 1)) / maxCols;
         if (cellW < dp(64)) cellW = dp(64);
+        // v80: 固定宽高比 3:4 —— 宽度算完后高度按比例确定，并补偿两侧光晕边距
+        tileH = Math.round(cellW / TILE_ASPECT) + dp(TILE_PAD_DP) * 2;
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1000,7 +1007,7 @@ public class LauncherActivity extends Activity {
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
         b.setPadding(dp(14), dp(6), dp(14), dp(6));
-        b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF3B82F6, dp(10)));
+        b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF2DD4BF, dp(10)));
         fastTouch(b);
         return b;
     }
@@ -1030,7 +1037,7 @@ public class LauncherActivity extends Activity {
     }
 
     StateListDrawable tileBg(boolean accent) {
-        int glow = accent ? 0xFF14B8A6 : 0xFF3B82F6;
+        int glow = accent ? 0xFF14B8A6 : 0xFF2DD4BF;
         int fill = accent ? 0x330EA5A4 : 0x330B1220;
         return glowBg(fill, glow, dp(12));
     }
@@ -1150,14 +1157,28 @@ public class LauncherActivity extends Activity {
             drawerScroll.removeAllViews();
             drawerScroll.addView(drawerBox);
             drawerLoaded = 0;
+            drawerApps = null;
         }
-        if (drawerLoaded == 0) {
-            // 第一页立即渲染（只取 20 个），保证抽屉秒开
-            List<ResolveInfo> ris = drawerApps;
-            if (ris == null) {
-                ris = loadApps();
-                drawerApps = ris;
+        if (drawerApps == null) {
+            List<ResolveInfo> all0 = loadApps();
+            java.util.Set<String> inFolder = new java.util.HashSet<String>();
+            List<String[]> fs0 = loadFolders();
+            for (int i = 0; i < fs0.size(); i++) {
+                String[] pk = fs0.get(i)[1].split(",");
+                for (int j = 0; j < pk.length; j++) inFolder.add(pk[j]);
             }
+            if (!inFolder.isEmpty()) {
+                List<ResolveInfo> left = new ArrayList<ResolveInfo>();
+                for (int i = 0; i < all0.size(); i++) {
+                    if (!inFolder.contains(all0.get(i).activityInfo.packageName)) left.add(all0.get(i));
+                }
+                all0 = left;
+            }
+            drawerApps = all0;
+            drawerLoaded = 0;
+        }
+        buildDrawerFolders();
+        if (drawerLoaded == 0) {
             appendDrawerPage(DRAWER_PAGE);
         }
         drawer.post(new Runnable() { public void run() {
@@ -1181,6 +1202,148 @@ public class LauncherActivity extends Activity {
             }
         };
         ui.postDelayed(drawerMoreRunnable, delay);
+    }
+
+    /** v80b: 抽屉顶部目录条 —— 每个目录一个格子，点开查看该目录里的应用。 */
+    void buildDrawerFolders() {
+        if (drawerBox == null) return;
+        // v80b: 先移除旧目录条，避免重复叠加
+        for (int i = drawerBox.getChildCount() - 1; i >= 0; i--) {
+            View ch = drawerBox.getChildAt(i);
+            if (ch != null && "__folder_bar__".equals(ch.getTag())) drawerBox.removeViewAt(i);
+        }
+        List<String[]> fs = loadFolders();
+        if (fs.isEmpty()) return;
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setTag("__folder_bar__");
+        TextView t = new TextView(this);
+        t.setText("目录");
+        t.setTextColor(0xFFB6C2D4);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bar.addView(t);
+        int cols2 = 4, gap2 = dp(12), cellH2 = dp(76);
+        for (int i = 0; i < fs.size(); i += cols2) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, cellH2));
+            for (int c = 0; c < cols2; c++) {
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, cellH2, 1f);
+                if (i + c < fs.size()) {
+                    final int fi = i + c;
+                    Button b = appCellBtn("📁 " + fs.get(fi)[0], null);
+                    b.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) { showFolder(fi); }
+                    });
+                    b.setOnLongClickListener(new View.OnLongClickListener() {
+                        public boolean onLongClick(View v) {
+                            folderMenu(fi); return true;
+                        }
+                    });
+                    r.addView(b, cp);
+                } else {
+                    r.addView(new View(this), cp);
+                }
+            }
+            bar.addView(r);
+        }
+        drawerBox.addView(bar, 0);
+    }
+
+    /** v80b: 打开某个目录，列出其中的应用。 */
+    void showFolder(final int fi) {
+        final List<String[]> fs = loadFolders();
+        if (fi < 0 || fi >= fs.size()) return;
+        final String name = fs.get(fi)[0];
+        String[] pkgs = fs.get(fi)[1].split(",");
+        final List<String> usePkgs = new ArrayList<String>();
+        for (int i = 0; i < pkgs.length; i++) if (pkgs[i] != null && pkgs[i].trim().length() > 0) usePkgs.add(pkgs[i].trim());
+        if (usePkgs.isEmpty()) { toast("目录是空的"); return; }
+        final List<String> labels = new ArrayList<String>();
+        for (int i = 0; i < usePkgs.size(); i++) {
+            String lb = usePkgs.get(i);
+            try { lb = String.valueOf(getPackageManager().getApplicationLabel(
+                    getPackageManager().getApplicationInfo(usePkgs.get(i), 0))); } catch (Throwable ignored) {}
+            labels.add(lb);
+        }
+        final String[] arr = labels.toArray(new String[0]);
+        new AlertDialog.Builder(this).setTitle("目录「" + name + "」").setItems(arr, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                String pkg0 = usePkgs.get(w);
+                String act0 = "";
+                try {
+                    Intent li = new Intent(Intent.ACTION_MAIN);
+                    li.addCategory(Intent.CATEGORY_LAUNCHER);
+                    li.setPackage(pkg0);
+                    List<ResolveInfo> ris = getPackageManager().queryIntentActivities(li, 0);
+                    if (ris.size() > 0) act0 = ris.get(0).activityInfo.name;
+                } catch (Throwable ignored) {}
+                drawerAppMenu(arr[w], pkg0, act0);
+            }
+        }).setNegativeButton("关闭", null).show();
+    }
+
+    /** v80b: 长按目录：重命名 / 移出应用 / 删除目录。 */
+    void folderMenu(final int fi) {
+        final List<String[]> fs0 = loadFolders();
+        if (fi < 0 || fi >= fs0.size()) return;
+        final String name = fs0.get(fi)[0];
+        final String[] items = {"重命名目录", "移出应用…", "删除目录"};
+        new AlertDialog.Builder(this).setTitle("目录「" + name + "」").setItems(items, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                if (w == 0) {
+                    final EditText et = new EditText(LauncherActivity.this);
+                    et.setSingleLine(true); et.setText(name);
+                    enableEditOnClick(et);
+                    AlertDialog dlg = new AlertDialog.Builder(LauncherActivity.this).setTitle("重命名目录")
+                            .setView(et)
+                            .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface dd, int ww) {
+                                    String nn = et.getText().toString().trim().replace('|', '_');
+                                    if (nn.length() == 0) return;
+                                    List<String[]> cur = loadFolders();
+                                    if (fi < cur.size()) cur.get(fi)[0] = nn;
+                                    saveFolders(cur); invalidateDrawer(); openDrawer();
+                                }
+                            }).setNegativeButton("取消", null).show();
+                    hideImeUntilClick(dlg);
+                } else if (w == 1) {
+                    List<String[]> cur = loadFolders();
+                    if (fi >= cur.size()) return;
+                    final String[] pkgs = cur.get(fi)[1].split(",");
+                    if (pkgs.length == 0) { toast("目录是空的"); return; }
+                    String[] names = new String[pkgs.length];
+                    for (int i = 0; i < pkgs.length; i++) {
+                        try { names[i] = String.valueOf(getPackageManager().getApplicationLabel(
+                                getPackageManager().getApplicationInfo(pkgs[i], 0))); }
+                        catch (Throwable e) { names[i] = pkgs[i]; }
+                    }
+                    new AlertDialog.Builder(LauncherActivity.this).setTitle("移出应用")
+                            .setItems(names, new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface ddd, int wy) {
+                                    List<String[]> cc = loadFolders();
+                                    if (fi < cc.size()) {
+                                        StringBuilder sb = new StringBuilder();
+                                        String[] ps = cc.get(fi)[1].split(",");
+                                        for (int k = 0; k < ps.length; k++) {
+                                            if (k == wy) continue;
+                                            if (sb.length() > 0) sb.append(',');
+                                            sb.append(ps[k]);
+                                        }
+                                        cc.get(fi)[1] = sb.toString();
+                                    }
+                                    saveFolders(cc); invalidateDrawer(); openDrawer();
+                                }
+                            }).setNegativeButton("取消", null).show();
+                } else if (w == 2) {
+                    List<String[]> cur = loadFolders();
+                    if (fi < cur.size()) cur.remove(fi);
+                    saveFolders(cur); invalidateDrawer(); openDrawer();
+                    toast("已删除目录");
+                }
+            }
+        }).setNegativeButton("取消", null).show();
     }
 
     /** v56: 向 drawerBox 追加一页应用格。 */
@@ -1265,29 +1428,34 @@ public class LauncherActivity extends Activity {
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
         b.setShadowLayer(5f, 0f, 2f, 0xCC000000);
-        b.setBackgroundDrawable(roundBg(0x00000000, 0xFF3B82F6, dp(12)));
+        b.setBackgroundDrawable(roundBg(0x00000000, 0xFF2DD4BF, dp(12)));
         fastTouch(b);
         try {
-            Drawable d = getPackageManager().getApplicationIcon(pkg);
-            int sz = dp(44);
-            d.setBounds(0, 0, sz, sz);
-            b.setCompoundDrawables(null, d, null, null);
-            b.setCompoundDrawablePadding(dp(6));
+            if (pkg != null) {
+                Drawable d = getPackageManager().getApplicationIcon(pkg);
+                int sz = dp(44);
+                d.setBounds(0, 0, sz, sz);
+                b.setCompoundDrawables(null, d, null, null);
+                b.setCompoundDrawablePadding(dp(6));
+            }
         } catch (Throwable ignored) {}
         return b;
     }
 
+    static final int MAX_TILES = 5;   // v80: 桌面最多 5 个大图标
+
+    boolean canAddTile() {
+        if (tiles.size() >= MAX_TILES) {
+            toast("桌面最多 " + MAX_TILES + " 个大图标");
+            return false;
+        }
+        return true;
+    }
+
+    /** v80b: 添加到桌面 —— 与桌面「修改应用」一致，先弹出该应用所有可外部打开的页面供选择。 */
     void addTileByApp(String label, String pkg, String act) {
-        Tile t = new Tile();
-        t.name = label;
-        t.pkg = pkg;
-        t.act = act;
-        t.autorun = false;
-        tiles.add(t);
-        saveTiles();
-        renderTiles();
-        closeDrawer();
-        toast("已添加「" + label + "」到桌面");
+        if (!canAddTile()) return;
+        pickActivityFor(-1, label, pkg);
     }
 
     // ------------------------------------------------------------ 启动 / 菜单
@@ -1546,12 +1714,99 @@ public class LauncherActivity extends Activity {
         } catch (Throwable t) { toast("设置背景图失败：" + t); }
     }
 
+    /** v80: 抽屉应用菜单 —— 增加「新建目录」「移动到目录」用于手动分类管理。 */
     void drawerAppMenu(final String label, final String pkg, final String act) {
-        final String[] items = {"添加到桌面", "卸载此应用"};
+        final String[] items = {"添加到桌面", "新建目录并移入", "移动到目录", "卸载此应用"};
         new AlertDialog.Builder(this).setTitle(label).setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) addTileByApp(label, pkg, act);
-                else if (w == 1) confirmUninstall(label, pkg);
+                else if (w == 1) newFolderWithApp(label, pkg, act);
+                else if (w == 2) moveAppToFolder(label, pkg, act);
+                else if (w == 3) confirmUninstall(label, pkg);
+            }
+        }).setNegativeButton("取消", null).show();
+    }
+
+    // ---------------- v80: 应用目录（分类）管理 ----------------
+    /** 目录表：每行 "目录名|pkg1,pkg2,..."，存 sp 的 "folders" 键。 */
+    List<String[]> loadFolders() {
+        List<String[]> out = new ArrayList<String[]>();
+        String raw = sp.getString("folders", "");
+        if (raw == null || raw.length() == 0) return out;
+        String[] recs = raw.split("\n");
+        for (int i = 0; i < recs.length; i++) {
+            if (recs[i].length() == 0) continue;
+            int bar = recs[i].indexOf('|');
+            if (bar < 0) continue;
+            out.add(new String[]{recs[i].substring(0, bar), recs[i].substring(bar + 1)});
+        }
+        return out;
+    }
+
+    void saveFolders(List<String[]> folders) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < folders.size(); i++) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(folders.get(i)[0]).append('|').append(folders.get(i)[1]);
+        }
+        sp.edit().putString("folders", sb.toString()).commit();
+    }
+
+    /** 新建目录并把该应用放进去。 */
+    void newFolderWithApp(final String label, final String pkg, final String act) {
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setHint("目录名称");
+        enableEditOnClick(et);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("新建目录并移入「" + label + "」").setView(et)
+                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        String name = et.getText().toString().trim();
+                        if (name.length() == 0) { toast("目录名不能为空"); return; }
+                        if (name.indexOf('|') >= 0) name = name.replace('|', '_');
+                        List<String[]> fs = loadFolders();
+                        boolean found = false;
+                        for (int i = 0; i < fs.size(); i++) {
+                            if (fs.get(i)[0].equals(name)) {
+                                found = true;
+                                if (!fs.get(i)[1].contains(pkg)) {
+                                    fs.get(i)[1] = fs.get(i)[1].length() == 0 ? pkg : (fs.get(i)[1] + "," + pkg);
+                                }
+                            }
+                        }
+                        if (!found) fs.add(new String[]{name, pkg});
+                        saveFolders(fs);
+                        invalidateDrawer();
+                        toast("已放入目录「" + name + "」");
+                    }
+                }).setNegativeButton("取消", null).show();
+        hideImeUntilClick(dlg);
+    }
+
+    /** 把该应用移入已有目录。 */
+    void moveAppToFolder(final String label, final String pkg, final String act) {
+        final List<String[]> fs = loadFolders();
+        if (fs.isEmpty()) { toast("还没有目录，请先「新建目录」"); return; }
+        String[] items = new String[fs.size() + 1];
+        items[0] = "＋ 新建目录…";
+        for (int i = 0; i < fs.size(); i++) items[i + 1] = fs.get(i)[0];
+        new AlertDialog.Builder(this).setTitle("移动到目录…").setItems(items, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                if (w == 0) { newFolderWithApp(label, pkg, act); return; }
+                String name = fs.get(w - 1)[0];
+                List<String[]> cur = loadFolders();
+                for (int i = 0; i < cur.size(); i++) {
+                    String[] c = cur.get(i);
+                    String list = c[1];
+                    if (c[0].equals(name)) {
+                        if (!("," + list + ",").contains("," + pkg + ",")) {
+                            c[1] = list.length() == 0 ? pkg : (list + "," + pkg);
+                        }
+                    }
+                }
+                saveFolders(cur);
+                invalidateDrawer();
+                toast("已移入目录「" + name + "」");
             }
         }).setNegativeButton("取消", null).show();
     }
@@ -1582,114 +1837,164 @@ public class LauncherActivity extends Activity {
         } catch (Throwable t) { toast("无法卸载：" + t); }
     }
 
-    /** 选应用：筛选框 + 多列（图标+名称），第三方在前、系统在后；选中后列出该应用的内部可启动页面。 */
+    /** v80: 选应用（添加/更改用）—— 与抽屉同样的分批加载：先 20 个，余下后台补充。 */
     void pickAppFor(final int idx) {
+        if (idx < 0 && tiles.size() >= MAX_TILES) { toast("桌面最多 " + MAX_TILES + " 个大图标"); return; }
         final List<ResolveInfo> ris = loadApps();
         if (ris.isEmpty()) { toast("未找到可启动的应用"); return; }
 
-        final LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        final EditText filter = new EditText(this);
-        filter.setSingleLine(true);
-        filter.setHint("输入名称筛选…");
-        filter.setTextColor(0xFFE8EDF5);
-        filter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        enableEditOnClick(filter);
-
         final int pcols = 4;
-        final int cellH = dp(96);
+        final int cellH = dp(88);
         final int gap = dp(10);
-
-        final ScrollView sv = new ScrollView(this);
         final LinearLayout gridBox = new LinearLayout(this);
         gridBox.setOrientation(LinearLayout.VERTICAL);
+        final ScrollView sv = new ScrollView(this);
         sv.addView(gridBox);
 
-        final LauncherActivity self = LauncherActivity.this;
-        final Runnable refill = new Runnable() {
+        final int[] loaded = new int[]{0};
+        final boolean[] moreScheduled = new boolean[]{false};
+        final Runnable[] addPage = new Runnable[1];
+        addPage[0] = new Runnable() {
             public void run() {
-                gridBox.removeAllViews();
-                String kw = filter.getText().toString().trim().toLowerCase();
-                List<ResolveInfo> shown = new ArrayList<ResolveInfo>();
-                for (int i = 0; i < ris.size(); i++) {
-                    ResolveInfo ri = ris.get(i);
-                    String lab = String.valueOf(ri.loadLabel(getPackageManager()));
-                    if (kw.length() == 0 || lab.toLowerCase().indexOf(kw) >= 0
-                            || ri.activityInfo.packageName.toLowerCase().indexOf(kw) >= 0) shown.add(ri);
-                }
-                int rows = (shown.size() + pcols - 1) / pcols;
-                for (int r = 0; r < rows; r++) {
-                    LinearLayout row = new LinearLayout(self);
+                int total = ris.size();
+                if (loaded[0] >= total) return;
+                int end = Math.min(loaded[0] + DRAWER_PAGE, total);
+                int k = loaded[0];
+                while (k < end) {
+                    int rowStart = k;
+                    LinearLayout row = new LinearLayout(LauncherActivity.this);
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT, cellH);
-                    if (r > 0) rlp.topMargin = gap;
+                    if (gridBox.getChildCount() > 0) rlp.topMargin = gap;
                     row.setLayoutParams(rlp);
                     for (int c = 0; c < pcols; c++) {
-                        int k = r * pcols + c;
+                        int i2 = rowStart + c;
                         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, cellH, 1f);
                         cp.leftMargin = c == 0 ? 0 : gap / 2;
                         cp.rightMargin = c == pcols - 1 ? 0 : gap / 2;
-                        if (k < shown.size()) {
-                            final ResolveInfo ri = shown.get(k);
+                        if (i2 < end) {
+                            ResolveInfo ri = ris.get(i2);
                             final String lab = String.valueOf(ri.loadLabel(getPackageManager()));
                             final String pkg = ri.activityInfo.packageName;
                             Button b = appCellBtn(lab, pkg);
                             b.setOnClickListener(new View.OnClickListener() {
-                                public void onClick(View v) {
-                                    pickActivityFor(idx, lab, pkg);
-                                }
+                                public void onClick(View v) { pickActivityFor(idx, lab, pkg); }
                             });
                             row.addView(b, cp);
                         } else {
-                            row.addView(new View(self), cp);
+                            row.addView(new View(LauncherActivity.this), cp);
                         }
                     }
                     gridBox.addView(row);
+                    k += pcols;
+                    if (k > end) break;
+                }
+                loaded[0] = end;
+                if (loaded[0] < total && !moreScheduled[0]) {
+                    moreScheduled[0] = true;
+                    ui.postDelayed(new Runnable() { public void run() {
+                        moreScheduled[0] = false;
+                        addPage[0].run();
+                    } }, 60L);
                 }
             }
         };
-        filter.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            public void afterTextChanged(Editable e) { refill.run(); }
-        });
+        addPage[0].run();
+
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            try {
+                sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+                    public void onScrollChange(View v, int x, int y, int ox, int oy) {
+                        try {
+                            int max = Math.max(0, sv.getChildAt(0).getHeight() - sv.getHeight());
+                            if (y >= max - dp(200) && loaded[0] < ris.size() && !moreScheduled[0]) {
+                                moreScheduled[0] = true;
+                                ui.postDelayed(new Runnable() { public void run() {
+                                    moreScheduled[0] = false;
+                                    addPage[0].run();
+                                } }, 0L);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
 
         LinearLayout root2 = new LinearLayout(this);
         root2.setOrientation(LinearLayout.VERTICAL);
         root2.setPadding(dp(10), dp(8), dp(10), dp(6));
-        root2.addView(filter, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         int sh = getResources().getDisplayMetrics().heightPixels;
         root2.addView(sv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, (int) (sh * 0.55)));
-
-        refill.run();
         AlertDialog adlg = new AlertDialog.Builder(this).setTitle("选择应用（第三方在前）").setView(root2)
                 .setNegativeButton("取消", null).show();
         hideImeUntilClick(adlg);
     }
 
-
-    /** 选中应用后：列出该应用内部可启动的页面供选择。 */
+    /** v80: 选中应用后列出该应用所有可外部打开的页面；主页面默认选中，点击/确定直接生效并关闭。 */
     void pickActivityFor(final int idx, final String appLabel, final String pkg) {
         final List<ActivityInfo> acts = loadAppActivities(pkg);
         if (acts.isEmpty()) { toast("该应用没有可启动页面"); return; }
-        final String[] items = new String[acts.size()];
+
+        final int cellH = dp(52);
+        final int gap = dp(8);
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setClipChildren(false);
+        final ScrollView sv = new ScrollView(this);
+        sv.addView(listBox);
+
+        final List<View> btns = new ArrayList<View>();
         for (int i = 0; i < acts.size(); i++) {
+            final int k = i;
             String shortName = acts.get(i).name;
             if (shortName.startsWith(pkg + ".")) shortName = shortName.substring(pkg.length() + 1);
-            items[i] = appLabel + " · " + shortName;
+            String label = (i == 0 ? "★ " : "") + appLabel + " · " + shortName;
+            final Button b = new Button(this);
+            b.setText(label);
+            b.setTextColor(0xFFFFFFFF);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            b.setAllCaps(false);
+            b.setSingleLine(true);
+            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            b.setFocusable(true);
+            b.setFocusableInTouchMode(true);
+            b.setBackgroundDrawable(roundBg(0xFF1F2937, 0xFF2DD4BF, dp(10)));
+            fastTouch(b);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, cellH);
+            if (i > 0) lp.topMargin = gap;
+            listBox.addView(b, lp);
+            btns.add(b);
         }
-        new AlertDialog.Builder(this).setTitle("选择启动页面").setItems(items, new DialogInterface.OnClickListener() {
-            public void onClick(DialogInterface d, int w) {
-                applyAppChoice(idx, appLabel, pkg, acts.get(w).name);
-            }
-        }).setNegativeButton("取消", null).show();
+
+        final AlertDialog[] holder = new AlertDialog[1];
+        for (int i = 0; i < btns.size(); i++) {
+            final int k = i;
+            btns.get(i).setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    applyAppChoice(idx, appLabel, pkg, acts.get(k).name);
+                    try { if (holder[0] != null) holder[0].dismiss(); } catch (Throwable ignored) {}
+                }
+            });
+        }
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(12), dp(8), dp(12), dp(4));
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        wrap.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, (int) (sh * 0.5)));
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("选择启动页面（★=主页面）")
+                .setView(wrap).setNegativeButton("取消", null).show();
+        holder[0] = dlg;
+        try { btns.get(0).requestFocus(); } catch (Throwable ignored) {}
     }
 
     void applyAppChoice(int idx, String appLabel, String pkg, String act) {
         if (idx < 0) {
+            if (!canAddTile()) return;
             Tile t = new Tile();
             t.name = appLabel;
             t.pkg = pkg;
@@ -1698,11 +2003,27 @@ public class LauncherActivity extends Activity {
             tiles.add(t);
         } else if (idx < tiles.size()) {
             Tile t = tiles.get(idx);
+            // v80: 自定义名称保留；若名字就是旧应用名（未自定义）则改用新应用名
+            boolean custom = isCustomName(t);
             t.pkg = pkg;
             t.act = act;
+            if (!custom) t.name = appLabel;
         }
         saveTiles();
         renderTiles();
+    }
+
+    /** v80: 判断大图标名称是否是用户自定义（不等于旧应用名即视为自定义）。 */
+    boolean isCustomName(Tile t) {
+        if (t.name == null || t.name.length() == 0) return false;
+        try {
+            if (t.pkg != null && t.pkg.length() > 0) {
+                ApplicationInfo ai = getPackageManager().getApplicationInfo(t.pkg, 0);
+                String appName = String.valueOf(getPackageManager().getApplicationLabel(ai));
+                return !appName.equals(t.name);
+            }
+        } catch (Throwable ignored) {}
+        return true;
     }
 
     List<ActivityInfo> loadAppActivities(String pkg) {
@@ -1807,6 +2128,7 @@ public class LauncherActivity extends Activity {
                     if (old != null) for (java.io.File f : old) { try { f.delete(); } catch (Throwable ig) {} }
                 } catch (Throwable ig) {}
                 sp.edit().putInt("poster_ver", 77).commit();
+                cacheInvalidated = true;
             }
             posterFiles.clear();
             if (!dir.isDirectory()) return;
@@ -1832,11 +2154,16 @@ public class LauncherActivity extends Activity {
     /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
     void ensurePosters() { ensurePosters(false); }
 
-    /** v79: force=true 时即使已有缓存也重新联网拉最新海报（桌面模式每次打开界面调用）。 */
+    /** v80: 海报只在首次启动（没有缓存）时拉一次；没网就等网络就绪后再自动拉。 */
     void ensurePosters(final boolean force) {
         if (posterLoading) return;
-        // v74: 缓存数量够了就不再拉（按当前图标数判断）；force 时无视此判断
         if (!force && posterFiles.size() >= Math.max(tiles.size(), 3)) return;
+        // 无网络：挂起等待网络就绪，就绪后自动重试
+        if (!force && !isNetworkReady()) {
+            L.i("海报: 网络未就绪，等待网络后自动下载");
+            waitNetworkThenPosters();
+            return;
+        }
         posterLoading = true;
         posterThread = new Thread(new Runnable() { public void run() {
             try {
@@ -1906,13 +2233,40 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(new Runnable() { public void run() {
                     loadPosterCache();
                     renderTiles();
-                    if (ok) toast("已加载网络海报");
-                    else toast("网络海报加载失败");
                 } });
             } catch (Throwable ignored) {}
             posterLoading = false;
         } });
         posterThread.start();
+    }
+
+    /** v80: 当前是否有可用网络（WIFI/移动网络已连接）。 */
+    boolean isNetworkReady() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Throwable t) { return false; }
+    }
+
+    /** v80: 无网络时挂起监听，网络就绪后自动触发海报下载（只尝试一次成功即止）。 */
+    void waitNetworkThenPosters() {
+        if (netWaitRunning) return;
+        netWaitRunning = true;
+        final android.os.Handler h = ui;
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = new Runnable() { public void run() {
+            if (posterFiles.size() >= Math.max(tiles.size(), 3)) { netWaitRunning = false; return; }
+            if (isNetworkReady()) {
+                netWaitRunning = false;
+                ensurePosters(true);
+                return;
+            }
+            if (h != null) h.postDelayed(tick[0], 5000L);
+        } };
+        if (h != null) h.postDelayed(tick[0], 3000L);
     }
 
     String httpGet(String url, String referer) throws java.io.IOException {

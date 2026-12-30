@@ -640,10 +640,6 @@ public class MainActivity extends Activity {
                 h.applyCat();
             }
         });
-        root.addView(catBtn, rowFull());
-        root.addView(presetRow, rowFull());
-        root.addView(autoPlayBtn, rowFull());
-
         TextView tip = new TextView(this);
         tip.setTextSize(11);
         tip.setText("格式：A|action  M|activity(启动App，播放器用)/broadcast(默认)  "
@@ -651,11 +647,45 @@ public class MainActivity extends Activity {
                 + "E|类型|key|值(s/i/l/b/f)。%TEXT% = 本次文字/视频链接。\n"
                 + "播放器默认 com.mxtech.videoplayer.ad，Pro 版改包名 .pro。");
         tip.setTextColor(0xFFAAAAAA);
-        root.addView(tip, new android.widget.LinearLayout.LayoutParams(-1, -2));
 
         ScrollView sv = new ScrollView(this);
         sv.addView(cfgEt, new ScrollView.LayoutParams(-1, -2));
-        root.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
+
+        // v80: 横屏两栏 —— 左列分类/预设/自动播放按钮，右列广播说明 + 编辑区（说明调到右侧，避免横屏看不到参数和编辑内容）
+        boolean dlgLand = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        if (dlgLand) {
+            int scrH = getResources().getDisplayMetrics().heightPixels;
+            int bodyH = Math.max(dp(200), Math.min((int) (scrH * 0.62f), dp(460)));
+            LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            left.addView(catBtn, rowFull());
+            android.widget.HorizontalScrollView phs = new android.widget.HorizontalScrollView(this);
+            phs.setHorizontalScrollBarEnabled(false);
+            phs.setClipChildren(false);
+            phs.setClipToPadding(false);
+            phs.addView(presetRow);
+            left.addView(phs, rowFull());
+            left.addView(autoPlayBtn, rowFull());
+            right.addView(tip, new android.widget.LinearLayout.LayoutParams(-1, -2));
+            right.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
+            LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, -1, 1f);
+            LinearLayout.LayoutParams lpR = new LinearLayout.LayoutParams(0, -1, 1f);
+            lpL.rightMargin = dp(6);
+            body.addView(left, lpL);
+            body.addView(right, lpR);
+            root.addView(body, new android.widget.LinearLayout.LayoutParams(-1, bodyH));
+        } else {
+            root.addView(catBtn, rowFull());
+            root.addView(presetRow, rowFull());
+            root.addView(autoPlayBtn, rowFull());
+            root.addView(tip, new android.widget.LinearLayout.LayoutParams(-1, -2));
+            root.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
+        }
         h.applyCat();
 
         new AlertDialog.Builder(this)
@@ -1262,7 +1292,7 @@ public class MainActivity extends Activity {
         b.setMinimumWidth(0);
         b.setPadding(dp(2), 0, dp(2), 0);
         b.setTextColor(0xFFFFFFFF);
-        b.setBackgroundDrawable(glowBg(0xFF1F2937, 0xFF3B82F6, dp(10)));
+        b.setBackgroundDrawable(glowBg(0xFF1F2937, 0xFF2DD4BF, dp(10)));
         fastTouch(b);
         navBtns.add(b);
         return b;
