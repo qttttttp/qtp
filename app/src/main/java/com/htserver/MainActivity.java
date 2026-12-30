@@ -1,6 +1,7 @@
 package com.htserver;
 
 import android.app.Activity;
+import android.graphics.drawable.StateListDrawable;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -1234,6 +1235,19 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    /** v66: 沙发桌面式发光阴影按钮背景（统一所有按钮选中态）。 */
+    private StateListDrawable glowBg(int normal, int glowColor, int radiusPx) {
+        StateListDrawable sd = new StateListDrawable();
+        float dens = getResources().getDisplayMetrics().density;
+        float rd = radiusPx / dens;
+        sd.addState(new int[]{android.R.attr.state_focused},
+                new GlowDrawable(rd, normal, glowColor, dens, true));
+        sd.addState(new int[]{android.R.attr.state_pressed},
+                new GlowDrawable(rd, normal, glowColor, dens, true));
+        sd.addState(new int[]{}, new GlowDrawable(rd, normal, glowColor, dens, false));
+        return sd;
+    }
+
     private Button mkBtn() {
         Button b = new Button(this);
         b.setTextSize(12f);
@@ -1247,6 +1261,8 @@ public class MainActivity extends Activity {
         b.setMinHeight(dp(30));
         b.setMinimumWidth(0);
         b.setPadding(dp(2), 0, dp(2), 0);
+        b.setTextColor(0xFFFFFFFF);
+        b.setBackgroundDrawable(glowBg(0xFF1F2937, 0xFF3B82F6, dp(10)));
         fastTouch(b);
         navBtns.add(b);
         return b;

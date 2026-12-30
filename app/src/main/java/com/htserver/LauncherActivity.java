@@ -91,39 +91,47 @@ public class LauncherActivity extends Activity {
     Runnable drawerMoreRunnable;
     // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
     static final String[] POSTER_URLS = {
-            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=2", // 电影
-            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=5", // 电视剧
-            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=4", // 国创动漫
-            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=1"  // 番剧
+            "http://api.bilibili.com/pgc/season/index/result?season_type=2&order=0&page=1&pagesize=8&st=2&type=1",
+            "http://api.bilibili.com/pgc/season/index/result?season_type=5&order=0&page=1&pagesize=8&st=5&type=1",
+            "http://api.bilibili.com/pgc/season/index/result?season_type=4&order=0&page=1&pagesize=8&st=4&type=1",
+            "http://api.bilibili.com/pgc/season/index/result?season_type=1&order=0&page=1&pagesize=8&st=1&type=1"
     };
     static final int POSTER_PER_TYPE = 6;
     /** v65: 兜底海报（B 站榜单封面，http 直链）。Android 4.4 的 TLS 握不上 https，接口常抓不到，
      *  用这份静态列表保证首次打开也能显示海报；接口若成功会自动替换。 */
     static final String[] POSTER_FALLBACK = {
-            "http://i0.hdslb.com/bfs/bangumi/image/3208f441ea7b023e8ff3be4d1431cfd3ddfd26fa.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/1d2eb8d863e3d0aa9d6557ae5b32764159953d8b.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/37158f7e4287df58e7315fb6583e77f1baa51d81.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/38e2a273f528fd01c34f1fc4df0f69c64487efad.png",
-            "http://i0.hdslb.com/bfs/bangumi/dd9a113e724e3c60dc2da31562e45d57e3c2d707.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/8f4f4af23bd33f28f91de615737549bf4946013b.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/f3e713da9178842f5d8d0187f8415864c4294d5a.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/93bcff51db9bb8ea68bdb66a6c6a55396901a547.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/211e90719c241287a84fceefc3d403a50fb5ad84.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/f9b7d89acb62d2ed385381ebcf5ac80b65fadd73.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/5952e28196da2bd284e2a91803e954f91092f832.png",
-            "http://i0.hdslb.com/bfs/bangumi/6d8bd12e0e1ab2d4d5e8567bdba18240e75d7a1b.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/93085867ca23c5f4eab477edc237366f6ff75bef.png",
+            "http://i0.hdslb.com/bfs/bangumi/cb8b8cd6b1a962d7093bc8d17eccc3e1cb25c6eb.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/d5394e1ea2463c5410649832e5ff693efc634464.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/9d7edb6aa4afda8f43ff62670fc67d4dddbde27c.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/6f4cce57d98b1c535dac03c43b2e2ed8d9bb3a4b.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/35072a11f9f2d2efdf9d2db862ecec9a1a16713f.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/7ce4878dc9764b16133091fb3fba2b296e916f12.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/f65a5ef9790a2bbc89a0cb020cfded66eae59206.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/3161756bf4d105af169e65808c67f0ece9e1b3fb.png",
+            "http://i0.hdslb.com/bfs/bangumi/a6e75257d568374d417d14514e4559fb1c95f232.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/6d29946be8c6ecb316205ada0007f8e1b2726af5.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/f65a5ef9790a2bbc89a0cb020cfded66eae59206.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/27e81a557f77efb30d72c766d5384a92b8778ab3.png",
+            "http://i0.hdslb.com/bfs/bangumi/11ec09caedef13823a4de70cfd3ba94fe7cce071.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/8fc17f13c15a22052c846f3aec5b9ac05b899c88.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/c1e804290132bfb9c80b4980dc97bb3b7c523d0a.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/8a09c93172fe8571cc170d8b5859fa89ac9a2d6a.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/55613eaaff2229e179e022e59919c73619784a88.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/dba0095c2ccf48ee294f7cbe1d33a8a395683b38.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/5e3b33a387436f4a8b99c4e463b75b3d33bb0137.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/d2e904e004df8ae8d2cfc0b24fde0894ca72244c.png",
+            "http://i0.hdslb.com/bfs/bangumi/54806ca670379c9a3b85683712534bc4a3575de6.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/2d0aa02d85376775b95e8bfc0337304e1429a144.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/3ed6e14173584b7b6b630a5a91e5c06d78a0027d.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/0b301b83948eef01178aa2cd309055198dd99fdc.png",
+            "http://i0.hdslb.com/bfs/bangumi/d481bdcdeec5c9da98c6205d0773c73c3a732cf9.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/ab2994c0c74a2227b1ab16189bc4d9cb9beb9434.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/e214662f1eb565cffcc0341c73557972212d86fc.jpg",
             "http://i0.hdslb.com/bfs/bangumi/image/15e0c0bb80e94a5c441a8802456dcb99740727a2.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/78241bf67ee92b92ca4e8d1b8006b939f602aad6.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/865bb2f354bf64cbd711190104c7557483e2fe11.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/a8d01e12f973bf6470491e2939d116878211837d.png",
-            "http://i0.hdslb.com/bfs/bangumi/ebecdba383a04699aa337180fe028d705a932ac5.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/88c3e69fd57fadf66a88679c74c24897f62eed68.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/1ed67391cda77d7a18b604b9ba473bfb733039a9.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/087b862b772ee4e644478a36c757a26db476193d.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/f8590ba633657af9c15e4754b3e60ee43f24860f.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/308cb2bb99bbbbf507e2898460918689a514ac26.png",
-            "http://i0.hdslb.com/bfs/bangumi/f4e355ac82b4508e26f1883e92320879151453a7.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/91e9534cc55aa1a6dc959e7d6d33bde970208232.png"
+            "http://i0.hdslb.com/bfs/bangumi/31fde6de968495f47b3bc99a4fc6a7b4e5f99f81.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/7f2b308db3d98f1791b24a9efa9636a5042d8125.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/8ab37bbb3951d6f49f78b7015f8ee5e7cc6747e7.jpg"
     };
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
@@ -806,7 +814,7 @@ public class LauncherActivity extends Activity {
         box.setFocusableInTouchMode(true);
         box.setClickable(true);
         box.setLongClickable(true);
-        box.setBackgroundDrawable(tileBgState());
+        box.setBackgroundDrawable(glowBg(0x00000000, 0xFF3B82F6, dp(10)));
         box.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             public void onFocusChange(View v, boolean has) { v.invalidate(); }
         });
@@ -908,6 +916,7 @@ public class LauncherActivity extends Activity {
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
+            return;
 
             boolean focused = isFocused() || isPressed();
             if (focused) {
@@ -968,12 +977,21 @@ public class LauncherActivity extends Activity {
         return b;
     }
 
-    StateListDrawable roundBg(int normal, int focus, int r) {
+    /** v66: 沙发桌面式发光阴影背景（所有按钮/格子统一用这个）。radius 传 px。 */
+    StateListDrawable glowBg(int normal, int glowColor, int radiusPx) {
         StateListDrawable sd = new StateListDrawable();
-        sd.addState(new int[]{android.R.attr.state_focused}, round(focus, r));
-        sd.addState(new int[]{android.R.attr.state_pressed}, round(focus, r));
-        sd.addState(new int[]{}, round(normal, r));
+        float dens = getResources().getDisplayMetrics().density;
+        float rd = radiusPx / dens;
+        sd.addState(new int[]{android.R.attr.state_focused},
+                new GlowDrawable(rd, normal, glowColor, dens, true));
+        sd.addState(new int[]{android.R.attr.state_pressed},
+                new GlowDrawable(rd, normal, glowColor, dens, true));
+        sd.addState(new int[]{}, new GlowDrawable(rd, normal, glowColor, dens, false));
         return sd;
+    }
+
+    StateListDrawable roundBg(int normal, int focus, int r) {
+        return glowBg(normal, focus, r);
     }
 
     GradientDrawable round(int color, int r) {
@@ -984,15 +1002,9 @@ public class LauncherActivity extends Activity {
     }
 
     StateListDrawable tileBg(boolean accent) {
-        StateListDrawable sd = new StateListDrawable();
-        sd.addState(new int[]{android.R.attr.state_focused}, round(accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(18)));
-        sd.addState(new int[]{android.R.attr.state_pressed}, round(accent ? 0xFF14B8A6 : 0xFF3B82F6, dp(18)));
-        GradientDrawable n = new GradientDrawable();
-        n.setColor(accent ? 0x330EA5A4 : 0x330B1220);
-        n.setCornerRadius(dp(18));
-        n.setStroke(dp(2), 0x99FFFFFF);
-        sd.addState(new int[]{}, n);
-        return sd;
+        int glow = accent ? 0xFF14B8A6 : 0xFF3B82F6;
+        int fill = accent ? 0x330EA5A4 : 0x330B1220;
+        return glowBg(fill, glow, dp(12));
     }
 
     void applyTileBg(Button b, String path) {
