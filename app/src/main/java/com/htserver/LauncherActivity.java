@@ -91,12 +91,40 @@ public class LauncherActivity extends Activity {
     Runnable drawerMoreRunnable;
     // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
     static final String[] POSTER_URLS = {
-            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=2", // 电影
-            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=5", // 电视剧
-            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=4", // 国创动漫
-            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=1"  // 番剧
+            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=2", // 电影
+            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=5", // 电视剧
+            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=4", // 国创动漫
+            "http://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=1"  // 番剧
     };
     static final int POSTER_PER_TYPE = 6;
+    /** v65: 兜底海报（B 站榜单封面，http 直链）。Android 4.4 的 TLS 握不上 https，接口常抓不到，
+     *  用这份静态列表保证首次打开也能显示海报；接口若成功会自动替换。 */
+    static final String[] POSTER_FALLBACK = {
+            "http://i0.hdslb.com/bfs/bangumi/image/3208f441ea7b023e8ff3be4d1431cfd3ddfd26fa.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/1d2eb8d863e3d0aa9d6557ae5b32764159953d8b.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/37158f7e4287df58e7315fb6583e77f1baa51d81.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/38e2a273f528fd01c34f1fc4df0f69c64487efad.png",
+            "http://i0.hdslb.com/bfs/bangumi/dd9a113e724e3c60dc2da31562e45d57e3c2d707.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/8f4f4af23bd33f28f91de615737549bf4946013b.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/f3e713da9178842f5d8d0187f8415864c4294d5a.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/93bcff51db9bb8ea68bdb66a6c6a55396901a547.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/211e90719c241287a84fceefc3d403a50fb5ad84.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/f9b7d89acb62d2ed385381ebcf5ac80b65fadd73.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/5952e28196da2bd284e2a91803e954f91092f832.png",
+            "http://i0.hdslb.com/bfs/bangumi/6d8bd12e0e1ab2d4d5e8567bdba18240e75d7a1b.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/15e0c0bb80e94a5c441a8802456dcb99740727a2.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/78241bf67ee92b92ca4e8d1b8006b939f602aad6.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/865bb2f354bf64cbd711190104c7557483e2fe11.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/a8d01e12f973bf6470491e2939d116878211837d.png",
+            "http://i0.hdslb.com/bfs/bangumi/ebecdba383a04699aa337180fe028d705a932ac5.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/88c3e69fd57fadf66a88679c74c24897f62eed68.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/1ed67391cda77d7a18b604b9ba473bfb733039a9.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/087b862b772ee4e644478a36c757a26db476193d.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/f8590ba633657af9c15e4754b3e60ee43f24860f.png",
+            "http://i0.hdslb.com/bfs/bangumi/image/308cb2bb99bbbbf507e2898460918689a514ac26.png",
+            "http://i0.hdslb.com/bfs/bangumi/f4e355ac82b4508e26f1883e92320879151453a7.jpg",
+            "http://i0.hdslb.com/bfs/bangumi/image/91e9534cc55aa1a6dc959e7d6d33bde970208232.png"
+    };
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
     Thread posterThread;
@@ -129,6 +157,11 @@ public class LauncherActivity extends Activity {
             }
         } catch (Throwable ignored) {}
         loadTiles();
+        // v65: 桌面版（LAUNCHER 入口被改到本 Activity）启动时必须顺带拉起 ht-server 服务
+        try {
+            Prefs.setUserStopped(this, false);
+            if (HtService.get() == null) HtService.start(this);
+        } catch (Throwable ignored) {}
         buildUi();
         installImmersiveWatch();
         enterImmersive();
@@ -768,7 +801,7 @@ public class LauncherActivity extends Activity {
 
     /** v55: 大图标 —— 卡通背景铺满，应用图标缩小放左下角，名称靠下居中；获焦蓝色高亮框。 */
     View tileBtn(Tile t) {
-        RoundedBox box = new RoundedBox(this, 18f);
+        RoundedBox box = new RoundedBox(this, 10f);
         box.setFocusable(true);
         box.setFocusableInTouchMode(true);
         box.setClickable(true);
@@ -878,19 +911,23 @@ public class LauncherActivity extends Activity {
 
             boolean focused = isFocused() || isPressed();
             if (focused) {
-                // 边框阴影：外发光（半透明描边多层叠加）+ 亮蓝描边，中心保持原背景图不变色
-                float inset = d * 1.5f;
-                for (int k = 5; k >= 1; k--) {
-                    float grow = d * k * 1.4f;
-                    rf.set(inset - grow, inset - grow, w - inset + grow, h - inset + grow);
-                    p.setStrokeWidth(d * 1.4f);
-                    p.setColor(0x2A000000);
-                    canvas.drawRoundRect(rf, radius + grow, radius + grow, p);
+                // v65: 只要「发光」不要硬边框 —— 沿圆角用多层低透明度描边叠出光晕，
+                // 内层最亮、向外逐层变淡变粗，贴合圆角轮廓。
+                int layers = 7;
+                for (int k = layers; k >= 1; k--) {
+                    float grow = d * k * 1.1f;
+                    rf.set(-grow * 0.2f, -grow * 0.2f, w + grow * 0.2f, h + grow * 0.2f);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(d * (2.0f + k * 1.3f));
+                    int alpha = (int) (110f * (1f - (k - 1) / (float) layers));
+                    p.setColor((Math.max(8, alpha) << 24) | 0x3B82F6);
+                    canvas.drawRoundRect(rf, radius + grow * 0.6f, radius + grow * 0.6f, p);
                 }
-                rf.set(inset, inset, w - inset, h - inset);
-                p.setStrokeWidth(d * 2.5f);
-                p.setColor(0xFF3B82F6);
-                p.setShadowLayer(d * 5f, 0f, 0f, 0x993B82F6);
+                // 最内层一圈较亮的柔光（不描硬边）
+                rf.set(d * 0.6f, d * 0.6f, w - d * 0.6f, h - d * 0.6f);
+                p.setStrokeWidth(d * 2.0f);
+                p.setColor(0xAA3B82F6);
+                p.setShadowLayer(d * 6f, 0f, 0f, 0xCC3B82F6);
                 canvas.drawRoundRect(rf, radius, radius, p);
                 p.clearShadowLayer();
             }
@@ -1755,7 +1792,7 @@ public class LauncherActivity extends Activity {
                 for (String u : POSTER_URLS) {
                     java.util.List<String> one = new ArrayList<String>();
                     try {
-                        String body = httpGet(u, "https://www.bilibili.com/");
+                        String body = httpGet(u, "http://www.bilibili.com/");
                         if (body == null) continue;
                         // 简易解析 "cover":"https://..."（不用 org.json，保持低版本兼容）
                         int from = 0, cnt = 0;
@@ -1765,6 +1802,8 @@ public class LauncherActivity extends Activity {
                             int e = body.indexOf('"', k + 9);
                             if (e < 0) break;
                             String url = body.substring(k + 9, e).replace("\\/", "/");
+                            // v65: 封面统一走 http —— Android 4.4 的 TLS 栈握不上 hdslb 的 HTTPS
+                            if (url.startsWith("https://")) url = "http://" + url.substring(8);
                             if (url.startsWith("http") && !url.endsWith(".gif")) one.add(url);
                             from = e + 1;
                             cnt++;
@@ -1782,20 +1821,26 @@ public class LauncherActivity extends Activity {
                 java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
                 if (!dir.exists()) dir.mkdirs();
                 int saved = 0;
+                // v65: 接口抓不到（如 4.4 上 https 不可用）就用静态兜底列表
+                if (merged.size() < 6) {
+                    for (String fb : POSTER_FALLBACK) merged.add(fb);
+                }
                 for (int i = 0; i < merged.size() && i < 24; i++) {
                     java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
                     if (dst.isFile() && dst.length() > 4096) { saved++; continue; }
-                    byte[] b = httpGetBytes(merged.get(i), "https://www.bilibili.com/", 4 * 1024 * 1024);
+                    byte[] b = httpGetBytes(merged.get(i), "http://www.bilibili.com/", 4 * 1024 * 1024);
                     if (b == null || b.length < 4096) continue;
                     java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
                     o.write(b); o.flush(); o.close();
                     saved++;
                 }
                 final boolean ok = saved > 0;
+                L.i("海报下载: 候选 " + merged.size() + " 张，成功 " + saved);
                 runOnUiThread(new Runnable() { public void run() {
                     loadPosterCache();
                     renderTiles();
                     if (ok) toast("已加载网络海报");
+                    else toast("网络海报加载失败");
                 } });
             } catch (Throwable ignored) {}
             posterLoading = false;
