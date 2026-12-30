@@ -89,6 +89,17 @@ public class LauncherActivity extends Activity {
     int drawerLoaded = 0;                      // 已加载数量
     static final int DRAWER_PAGE = 20;         // 首批/每批数量
     Runnable drawerMoreRunnable;
+    // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
+    static final String[] POSTER_URLS = {
+            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=2", // 电影
+            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=5", // 电视剧
+            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=4", // 国创动漫
+            "https://api.bilibili.com/pgc/season/rank/web/list?day=3&season_type=1"  // 番剧
+    };
+    static final int POSTER_PER_TYPE = 6;
+    final List<String> posterFiles = new ArrayList<String>();
+    volatile boolean posterLoading = false;
+    Thread posterThread;
     final android.content.BroadcastReceiver wpReceiver = new android.content.BroadcastReceiver() {
         @Override
         public void onReceive(android.content.Context c, android.content.Intent i) {
@@ -121,6 +132,8 @@ public class LauncherActivity extends Activity {
         buildUi();
         installImmersiveWatch();
         enterImmersive();
+        loadPosterCache();
+        ensurePosters();
         ui.postDelayed(autoRunRunnable, 800L);
         ui.post(clockRunnable);
     }
@@ -774,7 +787,18 @@ public class LauncherActivity extends Activity {
                 if (d != null) { bgv.setImageDrawable(d); bgSet = true; }
             } catch (Throwable ignored) {}
         }
-        if (!bgSet) bgv.setImageResource(TILE_BGS[tileBgIndex(t)]);
+        if (!bgSet) {
+            // v64: 未设自定义背景时，优先用网络影视海报；取不到回落内置动物卡通图
+            String pp = null;
+            try { pp = posterFor(tiles.indexOf(t) >= 0 ? tiles.indexOf(t) : tileBgIndex(t)); } catch (Throwable ignored) {}
+            if (pp != null) {
+                try {
+                    android.graphics.drawable.Drawable d2 = android.graphics.drawable.Drawable.createFromPath(pp);
+                    if (d2 != null) { bgv.setImageDrawable(d2); bgSet = true; }
+                } catch (Throwable ignored) {}
+            }
+            if (!bgSet) bgv.setImageResource(TILE_BGS[tileBgIndex(t)]);
+        }
         box.addView(bgv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -829,7 +853,7 @@ public class LauncherActivity extends Activity {
             super(c);
             d = getResources().getDisplayMetrics().density;
             radius = radiusDp * d;
-            p.setStyle(Paint.STYLE_STROKE);
+            p.setStyle(Paint.Style.STROKE);
             setWillNotDraw(false);
             try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
         }
@@ -1223,7 +1247,8 @@ public class LauncherActivity extends Activity {
                 "选择应用（当前：" + (t.pkg == null ? "未设置" : t.pkg) + "）",
                 "修改背景图（当前：" + (t.bg == null || t.bg.length() == 0 ? "无" : "已设") + "）",
                 "桌面启动时运行：" + (t.autorun ? "开" : "关"),
-                "删除这个按钮"
+                "删除这个按钮",
+                "网络背景图（输入图片网址）"
         };
         new AlertDialog.Builder(this).setTitle("按钮菜单").setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
@@ -1232,8 +1257,66 @@ public class LauncherActivity extends Activity {
                 else if (w == 2) pickTileBg(idx);
                 else if (w == 3) { t.autorun = !t.autorun; saveTiles(); toast("桌面启动时运行：" + (t.autorun ? "开" : "关")); }
                 else if (w == 4) { tiles.remove(idx); saveTiles(); renderTiles(); }
+                else if (w == 5) { pickTileBgUrl(idx); }
             }
         }).setNegativeButton("取消", null).show();
+    }
+
+    /** v63: 网络背景图 —— 输入图片直链，下载到私有目录作为该大图标背景（离线可复用）。 */
+    void pickTileBgUrl(final int idx) {
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setHint("https://example.com/poster.jpg");
+        enableEditOnClick(et);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("网络背景图网址").setView(et)
+                .setPositiveButton("下载并设置", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        String u = et.getText().toString().trim();
+                        if (u.length() == 0) return;
+                        if (!(u.startsWith("http://") || u.startsWith("https://"))) u = "http://" + u;
+                        downloadTileBg(idx, u);
+                    }
+                }).setNegativeButton("取消", null).show();
+        hideImeUntilClick(dlg);
+    }
+
+    void downloadTileBg(final int idx, final String url) {
+        toast("开始下载背景图…");
+        new Thread(new Runnable() { public void run() {
+            try {
+                java.net.URL u = new java.net.URL(url);
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(15000);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0");
+                int code = c.getResponseCode();
+                if (code / 100 != 2) throw new java.io.IOException("HTTP " + code);
+                java.io.File dst = new java.io.File(getFilesDir(),
+                        "tile_net_" + idx + "_" + System.currentTimeMillis() + ".img");
+                java.io.FileOutputStream out = new java.io.FileOutputStream(dst);
+                java.io.InputStream in = c.getInputStream();
+                byte[] buf = new byte[16384];
+                int n, total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                    if (total > 8 * 1024 * 1024) break;
+                }
+                in.close(); out.flush(); out.close();
+                if (total < 200) throw new java.io.IOException("文件太小");
+                if (idx >= 0 && idx < tiles.size()) {
+                    tiles.get(idx).bg = dst.getAbsolutePath();
+                    saveTiles();
+                }
+                runOnUiThread(new Runnable() { public void run() {
+                    renderTiles();
+                    toast("网络背景图已设置");
+                } });
+            } catch (final Throwable t) {
+                runOnUiThread(new Runnable() { public void run() { toast("下载失败：" + t); } });
+            }
+        } }).start();
     }
 
     void renameTile(final int idx) {
@@ -1634,6 +1717,115 @@ public class LauncherActivity extends Activity {
               .append(t.bg == null ? "" : t.bg);
         }
         sp.edit().putString("tiles", sb.toString()).commit();
+    }
+
+    /** v64: 读本地已缓存的海报文件列表（按文件名排序）。 */
+    void loadPosterCache() {
+        try {
+            java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
+            posterFiles.clear();
+            if (!dir.isDirectory()) return;
+            java.io.File[] fs = dir.listFiles();
+            if (fs == null) return;
+            java.util.List<String> names = new ArrayList<String>();
+            for (java.io.File f : fs) {
+                if (f.isFile() && f.length() > 4096) names.add(f.getName());
+            }
+            Collections.sort(names);
+            for (String n : names) posterFiles.add(new java.io.File(dir, n).getAbsolutePath());
+        } catch (Throwable ignored) {}
+    }
+
+    /** v64: 该大图标该用的网络海报路径（没有则 null）。 */
+    String posterFor(int idx) {
+        if (posterFiles.isEmpty()) return null;
+        String path = posterFiles.get(idx % posterFiles.size());
+        if (new java.io.File(path).length() > 4096) return path;
+        return null;
+    }
+
+    /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
+    void ensurePosters() {
+        if (posterLoading) return;
+        if (posterFiles.size() >= 8) return;   // 已有缓存，不再拉
+        posterLoading = true;
+        posterThread = new Thread(new Runnable() { public void run() {
+            try {
+                java.util.List<java.util.List<String>> all = new ArrayList<java.util.List<String>>();
+                for (String u : POSTER_URLS) {
+                    java.util.List<String> one = new ArrayList<String>();
+                    try {
+                        String body = httpGet(u, "https://www.bilibili.com/");
+                        if (body == null) continue;
+                        // 简易解析 "cover":"https://..."（不用 org.json，保持低版本兼容）
+                        int from = 0, cnt = 0;
+                        while (cnt < POSTER_PER_TYPE) {
+                            int k = body.indexOf("\"cover\":\"", from);
+                            if (k < 0) break;
+                            int e = body.indexOf('"', k + 9);
+                            if (e < 0) break;
+                            String url = body.substring(k + 9, e).replace("\\/", "/");
+                            if (url.startsWith("http") && !url.endsWith(".gif")) one.add(url);
+                            from = e + 1;
+                            cnt++;
+                        }
+                    } catch (Throwable ignored) {}
+                    all.add(one);
+                }
+                // 交错：电影1、电视剧1、国创1、番剧1、电影2...
+                java.util.List<String> merged = new ArrayList<String>();
+                for (int i = 0; i < POSTER_PER_TYPE; i++) {
+                    for (int j = 0; j < all.size(); j++) {
+                        if (i < all.get(j).size()) merged.add(all.get(j).get(i));
+                    }
+                }
+                java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
+                if (!dir.exists()) dir.mkdirs();
+                int saved = 0;
+                for (int i = 0; i < merged.size() && i < 24; i++) {
+                    java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
+                    if (dst.isFile() && dst.length() > 4096) { saved++; continue; }
+                    byte[] b = httpGetBytes(merged.get(i), "https://www.bilibili.com/", 4 * 1024 * 1024);
+                    if (b == null || b.length < 4096) continue;
+                    java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
+                    o.write(b); o.flush(); o.close();
+                    saved++;
+                }
+                final boolean ok = saved > 0;
+                runOnUiThread(new Runnable() { public void run() {
+                    loadPosterCache();
+                    renderTiles();
+                    if (ok) toast("已加载网络海报");
+                } });
+            } catch (Throwable ignored) {}
+            posterLoading = false;
+        } });
+        posterThread.start();
+    }
+
+    String httpGet(String url, String referer) throws java.io.IOException {
+        byte[] b = httpGetBytes(url, referer, 512 * 1024);
+        return b == null ? null : new String(b, "UTF-8");
+    }
+
+    byte[] httpGetBytes(String url, String referer, int max) throws java.io.IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(12000);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9)");
+        if (referer != null) c.setRequestProperty("Referer", referer);
+        if (c.getResponseCode() / 100 != 2) return null;
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        java.io.InputStream in = c.getInputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            bo.write(buf, 0, n);
+            if (bo.size() > max) break;
+        }
+        in.close();
+        return bo.toByteArray();
     }
 
     /** 应用桌面背景：壁纸用底层 ImageView 全屏 CENTER_CROP 铺满。无图则用底色。 */
