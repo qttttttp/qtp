@@ -90,14 +90,13 @@ public class LauncherActivity extends Activity {
     static final int DRAWER_PAGE = 20;         // 首批/每批数量
     Runnable drawerMoreRunnable;
     // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
+    /** v74: 豆瓣「按最近更新」三个分类：0=电影、1=电视剧、2=动漫。
+     *  大图标按 电影1 / 电视剧1 / 动漫1 / 电影2 / 电视剧2 / 动漫2 … 依次循环取图。 */
     static final String[] POSTER_URLS = {
-            // v69: 豆瓣影音「最新/热门」接口（Android 4.4+ 可访问；http 会 301 到 https，httpGetBytes 已支持跟跳）
-            "https://movie.douban.com/j/search_subjects?type=movie&tag=%E6%9C%80%E6%96%B0&page_limit=8&page_start=0",   // 电影·最新
-            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%83%AD%E9%97%A8&page_limit=8&page_start=0",        // 剧集·热门
-            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E5%9B%BD%E4%BA%A7%E5%89%A7&page_limit=8&page_start=0", // 国产剧
-            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%BB%BC%E8%89%BA&page_limit=8&page_start=0"        // 综艺
+            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E7%94%B5%E5%BD%B1&start=0",
+            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E7%94%B5%E8%A7%86%E5%89%A7&start=0",
+            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E5%8A%A8%E6%BC%AB&start=0"
     };
-    static final int POSTER_PER_TYPE = 6;
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
     Thread posterThread;
@@ -118,7 +117,7 @@ public class LauncherActivity extends Activity {
         inst = this;
         enterImmersive();
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
-        tileH = dp(200); // v41 marks: 大图标增高
+        tileH = dp(200) + dp(TILE_PAD_DP) * 2; // v75: 补偿光晕边距，内容区仍为 200dp
         tileGap = dp(14);
         try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) {}
         try {
@@ -744,10 +743,12 @@ public class LauncherActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+        int padPx = dp(TILE_PAD_DP);
         for (int c = 0; c < n; c++) {
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cellW, tileH);
-            cp.leftMargin = c == 0 ? 0 : gap / 2;
-            cp.rightMargin = c == n - 1 ? 0 : gap / 2;
+            // v75: 控件外框 = 内容宽 + 两侧光晕边距；边距用负 margin 吃掉，视觉位置不变
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cellW + padPx * 2, tileH);
+            cp.leftMargin = (c == 0 ? 0 : gap / 2) - padPx;
+            cp.rightMargin = (c == n - 1 ? 0 : gap / 2) - padPx;
             row.addView(all.get(c), cp);
         }
         if (n <= maxCols) {
@@ -863,22 +864,21 @@ public class LauncherActivity extends Activity {
     /** v67: 圆角容器 —— 只负责把子视图（卡通/海报底图 + 图标 + 名称）裁成圆角；
      *  选中发光阴影已改由背景 GlowDrawable（glowBg）绘制，这里不再自行画光。 */
     /** v69: 圆角容器 —— 裁剪四角圆角 + 焦点时在圆角内部画「向内渐淡」的发光阴影（靠圆角自动过渡，不再被外框直线裁断）。 */
-    /** v73: 圆角卡片（22dp）—— 先画「实体圆角矩形 + 大模糊阴影」形成外扩雾光，再把内容裁圆角盖上去。 */
+    /** v75: 圆角卡片（22dp）—— 内容裁圆角；焦点/按下时做「双向雾光」：外扩+内渗，多层模糊、半径与偏移打散避免规则感。 */
     static class RoundedBox extends FrameLayout {
         final float radius;
         final float d;
         final Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rf = new RectF();
         final Path path = new Path();
-        final int pad;
+        final float pad;
 
         RoundedBox(android.content.Context c, float radiusDp) {
             super(c);
             d = getResources().getDisplayMetrics().density;
             radius = radiusDp * d;
-            pad = Math.round(d * 24f);   // 光晕扩散区
-            setPadding(pad, pad, pad, pad);
-            gp.setStyle(Paint.Style.FILL);
+            pad = TILE_PAD_DP * d;
+            setPadding(Math.round(pad), Math.round(pad), Math.round(pad), Math.round(pad));
             setWillNotDraw(false);
             try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
         }
@@ -901,25 +901,55 @@ public class LauncherActivity extends Activity {
             path.reset();
             path.addRoundRect(rf, radius, radius, Path.Direction.CW);
 
-            // 1) 焦点/按下：先用「圆角矩形 + 大模糊阴影」堆出向外扩散、越远越淡的雾光
-            //    （画在内容之下，实心部分会被内容盖住，只剩外扩的模糊阴影可见）
-            if (isFocused() || isPressed()) {
-                int layers = 6;
-                for (int k = layers; k >= 1; k--) {
-                    float blur = d * (3f + k * 3.2f);        // 3dp → 22dp 逐层更糊
-                    int alpha = (int) (70f * Math.exp(-(k - 1) / 2.4));  // 70 → 5
-                    gp.setColor(((Math.max(3, alpha)) << 24) | 0x60A5FA);
-                    gp.setShadowLayer(blur, 0f, 0f, ((Math.max(4, alpha + 30)) << 24) | 0x3B82F6);
-                    canvas.drawRoundRect(rf, radius, radius, gp);
+            boolean on = isFocused() || isPressed();
+
+            // 1) 先铺「向外的雾」：在内容之下，几层大模糊实心圆角矩形（半径/偏移各不相同，避免规则感）
+            if (on) {
+                gp.setStyle(Paint.Style.FILL);
+                float[][] outer = {
+                        {12f, 0.95f, 62, 0.0f},
+                        {19f, 1.35f, 40, 1.5f},
+                        {27f, 0.55f, 26, -2.0f},
+                        {34f, 1.15f, 14, 3.0f}
+                };
+                for (int i = 0; i < outer.length; i++) {
+                    float blur = d * outer[i][0];
+                    float rr = radius * outer[i][1];
+                    int alpha = (int) outer[i][2];
+                    float off = d * outer[i][3];
+                    gp.setColor((alpha << 24) | 0x60A5FA);
+                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 60) << 24) | 0x3B82F6);
+                    canvas.drawRoundRect(new RectF(rf.left + off, rf.top - off,
+                            rf.right - off, rf.bottom + off), rr, rr, gp);
                 }
                 gp.clearShadowLayer();
             }
 
-            // 2) 内容：裁成圆角后盖上去（圆角 22dp，明显是圆角卡片不是方块）
+            // 2) 内容（裁圆角）
             canvas.save();
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
+
+            // 3) 再压一层「向内的雾」：贴着圆角边缘的模糊描边，一半溢到外面、一半渗进图里
+            if (on) {
+                gp.setStyle(Paint.Style.STROKE);
+                float[][] inner = {
+                        {9f, 5.5f, 46},
+                        {17f, 9.0f, 28},
+                        {26f, 13.0f, 16}
+                };
+                for (int i = 0; i < inner.length; i++) {
+                    float blur = d * inner[i][0];
+                    float sw = d * inner[i][1];
+                    int alpha = (int) inner[i][2];
+                    gp.setStrokeWidth(sw);
+                    gp.setColor((alpha << 24) | 0x93C5FD);
+                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 70) << 24) | 0x3B82F6);
+                    canvas.drawRoundRect(rf, radius, radius, gp);
+                }
+                gp.clearShadowLayer();
+            }
         }
     }
 
@@ -1753,12 +1783,12 @@ public class LauncherActivity extends Activity {
         try {
             java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
             // v71: 不再内置海报 —— 老版本(<=70)缓存的 24 张内置图作废，清一次，改为联网重新下载
-            if (sp != null && sp.getInt("poster_ver", 0) < 71) {
+            if (sp != null && sp.getInt("poster_ver", 0) < 74) {
                 try {
                     java.io.File[] old = dir.listFiles();
                     if (old != null) for (java.io.File f : old) { try { f.delete(); } catch (Throwable ig) {} }
                 } catch (Throwable ig) {}
-                sp.edit().putInt("poster_ver", 71).commit();
+                sp.edit().putInt("poster_ver", 74).commit();
             }
             posterFiles.clear();
             if (!dir.isDirectory()) return;
@@ -1784,19 +1814,23 @@ public class LauncherActivity extends Activity {
     /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
     void ensurePosters() {
         if (posterLoading) return;
-        if (posterFiles.size() >= 8) return;   // 已有缓存，不再拉
+        // v74: 缓存数量够了就不再拉（按当前图标数判断）
+        if (posterFiles.size() >= Math.max(tiles.size(), 3)) return;
         posterLoading = true;
         posterThread = new Thread(new Runnable() { public void run() {
             try {
+                // v74: 需要几张图由当前桌面大图标数量决定
+                final int need = Math.max(tiles.size(), 3);
+                int perType = (need + 2) / 3 + 1;   // 每类各取这么多，够交错铺满
                 java.util.List<java.util.List<String>> all = new ArrayList<java.util.List<String>>();
                 for (String u : POSTER_URLS) {
                     java.util.List<String> one = new ArrayList<String>();
                     try {
                         String body = httpGet(u, "https://movie.douban.com/");
                         if (body == null) continue;
-                        // 简易解析 "cover":"https://..."（不用 org.json，保持低版本兼容）
+                        // 解析 "cover":"https://..."（豆瓣返回里是 \/ 转义，下面统一替换）
                         int from = 0, cnt = 0;
-                        while (cnt < POSTER_PER_TYPE) {
+                        while (cnt < perType) {
                             int k = body.indexOf("\"cover\":\"", from);
                             if (k < 0) break;
                             int e = body.indexOf('"', k + 9);
@@ -1811,9 +1845,9 @@ public class LauncherActivity extends Activity {
                     } catch (Throwable ignored) {}
                     all.add(one);
                 }
-                // 交错：电影1、电视剧1、国创1、番剧1、电影2...
+                // 交错：电影1、电视剧1、动漫1、电影2、电视剧2、动漫2 …（v74 改为 3 类）
                 java.util.List<String> merged = new ArrayList<String>();
-                for (int i = 0; i < POSTER_PER_TYPE; i++) {
+                for (int i = 0; i < perType; i++) {
                     for (int j = 0; j < all.size(); j++) {
                         if (i < all.get(j).size()) merged.add(all.get(j).get(i));
                     }
@@ -1821,7 +1855,7 @@ public class LauncherActivity extends Activity {
                 java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
                 if (!dir.exists()) dir.mkdirs();
                 int saved = 0;
-                for (int i = 0; i < merged.size() && i < 24; i++) {
+                for (int i = 0; i < merged.size() && i < need; i++) {
                     java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
                     if (dst.isFile() && dst.length() > 4096) { saved++; continue; }
                     byte[] b = httpGetBytes(merged.get(i), "https://movie.douban.com/", 4 * 1024 * 1024);
