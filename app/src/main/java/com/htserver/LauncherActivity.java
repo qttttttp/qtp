@@ -91,10 +91,11 @@ public class LauncherActivity extends Activity {
     Runnable drawerMoreRunnable;
     // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
     static final String[] POSTER_URLS = {
-            "http://api.bilibili.com/pgc/season/index/result?season_type=2&order=0&page=1&pagesize=8&st=2&type=1",
-            "http://api.bilibili.com/pgc/season/index/result?season_type=5&order=0&page=1&pagesize=8&st=5&type=1",
-            "http://api.bilibili.com/pgc/season/index/result?season_type=4&order=0&page=1&pagesize=8&st=4&type=1",
-            "http://api.bilibili.com/pgc/season/index/result?season_type=1&order=0&page=1&pagesize=8&st=1&type=1"
+            // v69: 豆瓣影音「最新/热门」接口（Android 4.4+ 可访问；http 会 301 到 https，httpGetBytes 已支持跟跳）
+            "https://movie.douban.com/j/search_subjects?type=movie&tag=%E6%9C%80%E6%96%B0&page_limit=8&page_start=0",   // 电影·最新
+            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%83%AD%E9%97%A8&page_limit=8&page_start=0",        // 剧集·热门
+            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E5%9B%BD%E4%BA%A7%E5%89%A7&page_limit=8&page_start=0", // 国产剧
+            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%BB%BC%E8%89%BA&page_limit=8&page_start=0"        // 综艺
     };
     static final int POSTER_PER_TYPE = 6;
     /** v65: 兜底海报（B 站榜单封面，http 直链）。Android 4.4 的 TLS 握不上 https，接口常抓不到，
@@ -897,14 +898,19 @@ public class LauncherActivity extends Activity {
     /** v62: 圆角容器 —— 裁剪子视图四角（圆角大图标）+ 选中时画边框阴影（不改底色）。 */
     /** v67: 圆角容器 —— 只负责把子视图（卡通/海报底图 + 图标 + 名称）裁成圆角；
      *  选中发光阴影已改由背景 GlowDrawable（glowBg）绘制，这里不再自行画光。 */
+    /** v69: 圆角容器 —— 裁剪四角圆角 + 焦点时在圆角内部画「向内渐淡」的发光阴影（靠圆角自动过渡，不再被外框直线裁断）。 */
     static class RoundedBox extends FrameLayout {
         final float radius;
         final float d;
+        final Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF rf = new RectF();
+        final Path path = new Path();
 
         RoundedBox(android.content.Context c, float radiusDp) {
             super(c);
             d = getResources().getDisplayMetrics().density;
             radius = radiusDp * d;
+            gp.setStyle(Paint.Style.STROKE);
             setWillNotDraw(false);
             try { setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
         }
@@ -920,19 +926,32 @@ public class LauncherActivity extends Activity {
             int w = getWidth();
             int h = getHeight();
             if (w <= 0 || h <= 0) { super.dispatchDraw(canvas); return; }
-            canvas.save();
-            Path path = new Path();
+
+            path.reset();
             path.addRoundRect(new RectF(0, 0, w, h), radius, radius, Path.Direction.CW);
+            canvas.save();
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
-            // v68: 焦点时把纯发光层画在子视图之上（背景先画会被底图盖住）
+
+            // v69: 发光阴影——裁剪在圆角内部画，从边框向中心渐淡；贴着圆角自然过渡、不外溢成硬边
             if (isFocused() || isPressed()) {
-                try {
-                    android.graphics.drawable.Drawable bg = getBackground();
-                    if (bg instanceof GlowDrawable) ((GlowDrawable) bg).drawGlowOnly(canvas);
-                    else if (bg != null) bg.draw(canvas);
-                } catch (Throwable ignored) {}
+                canvas.save();
+                canvas.clipPath(path);
+                // 第 1 层：贴边强光（宽描边 + 大模糊），被圆角路径裁剪后只剩内半侧柔光
+                gp.setStrokeWidth(d * 5f);
+                gp.setColor(0xAA3B82F6);
+                gp.setShadowLayer(d * 9f, 0f, 0f, 0xFF3B82F6);
+                rf.set(d * 1.0f, d * 1.0f, w - d * 1.0f, h - d * 1.0f);
+                canvas.drawRoundRect(rf, radius - d * 0.6f, radius - d * 0.6f, gp);
+                // 第 2 层：稍靠内一层更淡的晕，让过渡更平滑（靠近中心渐隐）
+                gp.setStrokeWidth(d * 3.0f);
+                gp.setColor(0x553B82F6);
+                gp.setShadowLayer(d * 13f, 0f, 0f, 0x883B82F6);
+                rf.set(d * 3.0f, d * 3.0f, w - d * 3.0f, h - d * 3.0f);
+                canvas.drawRoundRect(rf, Math.max(1f, radius - d * 2.0f), Math.max(1f, radius - d * 2.0f), gp);
+                gp.clearShadowLayer();
+                canvas.restore();
             }
         }
     }
@@ -1819,9 +1838,6 @@ public class LauncherActivity extends Activity {
     /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
     void ensurePosters() {
         if (posterLoading) return;
-        // v68: 4.4(API19) 的 TLS 握不上 hdslb 的 HTTPS，而接口 http 又会 307 跳 https；
-        //      这类设备直接用 assets 内置的 24 张最新海报，不再反复联网重试。
-        if (android.os.Build.VERSION.SDK_INT < 21) return;
         if (posterFiles.size() >= 8) return;   // 已有缓存，不再拉
         posterLoading = true;
         posterThread = new Thread(new Runnable() { public void run() {
@@ -1830,7 +1846,7 @@ public class LauncherActivity extends Activity {
                 for (String u : POSTER_URLS) {
                     java.util.List<String> one = new ArrayList<String>();
                     try {
-                        String body = httpGet(u, "http://www.bilibili.com/");
+                        String body = httpGet(u, "https://movie.douban.com/");
                         if (body == null) continue;
                         // 简易解析 "cover":"https://..."（不用 org.json，保持低版本兼容）
                         int from = 0, cnt = 0;
@@ -1866,7 +1882,7 @@ public class LauncherActivity extends Activity {
                 for (int i = 0; i < merged.size() && i < 24; i++) {
                     java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
                     if (dst.isFile() && dst.length() > 4096) { saved++; continue; }
-                    byte[] b = httpGetBytes(merged.get(i), "http://www.bilibili.com/", 4 * 1024 * 1024);
+                    byte[] b = httpGetBytes(merged.get(i), "https://movie.douban.com/", 4 * 1024 * 1024);
                     if (b == null || b.length < 4096) continue;
                     java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
                     o.write(b); o.flush(); o.close();
@@ -1892,23 +1908,42 @@ public class LauncherActivity extends Activity {
     }
 
     byte[] httpGetBytes(String url, String referer, int max) throws java.io.IOException {
-        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-        c.setConnectTimeout(8000);
-        c.setReadTimeout(12000);
-        c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9)");
-        if (referer != null) c.setRequestProperty("Referer", referer);
-        if (c.getResponseCode() / 100 != 2) return null;
-        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-        java.io.InputStream in = c.getInputStream();
-        byte[] buf = new byte[16384];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            bo.write(buf, 0, n);
-            if (bo.size() > max) break;
+        // v69: 手动跟随重定向（Java 的 setInstanceFollowRedirects 不跟随 http→https 的 301/307）
+        String cur = url;
+        for (int hop = 0; hop < 6; hop++) {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(cur).openConnection();
+            c.setConnectTimeout(9000);
+            c.setReadTimeout(15000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
+            if (referer != null) c.setRequestProperty("Referer", referer);
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                try { c.disconnect(); } catch (Throwable ignored) {}
+                if (loc == null || loc.length() == 0) return null;
+                if (loc.startsWith("/")) {
+                    java.net.URL bu = new java.net.URL(cur);
+                    loc = bu.getProtocol() + "://" + bu.getHost() + loc;
+                }
+                cur = loc;
+                continue;
+            }
+            if (code / 100 != 2) { try { c.disconnect(); } catch (Throwable ignored) {} return null; }
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            java.io.InputStream in = c.getInputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > max) break;
+            }
+            in.close();
+            try { c.disconnect(); } catch (Throwable ignored) {}
+            return bo.toByteArray();
         }
-        in.close();
-        return bo.toByteArray();
+        return null;
     }
 
     /** 应用桌面背景：壁纸用底层 ImageView 全屏 CENTER_CROP 铺满。无图则用底色。 */
