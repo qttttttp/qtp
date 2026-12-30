@@ -98,46 +98,6 @@ public class LauncherActivity extends Activity {
             "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%BB%BC%E8%89%BA&page_limit=8&page_start=0"        // 综艺
     };
     static final int POSTER_PER_TYPE = 6;
-    /** v70: 内置在 res/drawable-nodpi 的 24 张影视海报（缓存文件也没时的最终兜底） */
-    static final int[] POSTER_RES = {
-            R.drawable.ht_poster_01, R.drawable.ht_poster_02, R.drawable.ht_poster_03, R.drawable.ht_poster_04, R.drawable.ht_poster_05, R.drawable.ht_poster_06, R.drawable.ht_poster_07, R.drawable.ht_poster_08, R.drawable.ht_poster_09, R.drawable.ht_poster_10, R.drawable.ht_poster_11, R.drawable.ht_poster_12, R.drawable.ht_poster_13, R.drawable.ht_poster_14, R.drawable.ht_poster_15, R.drawable.ht_poster_16, R.drawable.ht_poster_17, R.drawable.ht_poster_18, R.drawable.ht_poster_19, R.drawable.ht_poster_20, R.drawable.ht_poster_21, R.drawable.ht_poster_22, R.drawable.ht_poster_23, R.drawable.ht_poster_24
-    };
-    /** v65: 兜底海报（B 站榜单封面，http 直链）。Android 4.4 的 TLS 握不上 https，接口常抓不到，
-     *  用这份静态列表保证首次打开也能显示海报；接口若成功会自动替换。 */
-    static final String[] POSTER_FALLBACK = {
-            "http://i0.hdslb.com/bfs/bangumi/image/93085867ca23c5f4eab477edc237366f6ff75bef.png",
-            "http://i0.hdslb.com/bfs/bangumi/cb8b8cd6b1a962d7093bc8d17eccc3e1cb25c6eb.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/d5394e1ea2463c5410649832e5ff693efc634464.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/9d7edb6aa4afda8f43ff62670fc67d4dddbde27c.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/6f4cce57d98b1c535dac03c43b2e2ed8d9bb3a4b.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/35072a11f9f2d2efdf9d2db862ecec9a1a16713f.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/7ce4878dc9764b16133091fb3fba2b296e916f12.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/f65a5ef9790a2bbc89a0cb020cfded66eae59206.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/3161756bf4d105af169e65808c67f0ece9e1b3fb.png",
-            "http://i0.hdslb.com/bfs/bangumi/a6e75257d568374d417d14514e4559fb1c95f232.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/6d29946be8c6ecb316205ada0007f8e1b2726af5.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/f65a5ef9790a2bbc89a0cb020cfded66eae59206.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/27e81a557f77efb30d72c766d5384a92b8778ab3.png",
-            "http://i0.hdslb.com/bfs/bangumi/11ec09caedef13823a4de70cfd3ba94fe7cce071.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/8fc17f13c15a22052c846f3aec5b9ac05b899c88.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/c1e804290132bfb9c80b4980dc97bb3b7c523d0a.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/8a09c93172fe8571cc170d8b5859fa89ac9a2d6a.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/55613eaaff2229e179e022e59919c73619784a88.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/dba0095c2ccf48ee294f7cbe1d33a8a395683b38.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/5e3b33a387436f4a8b99c4e463b75b3d33bb0137.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/d2e904e004df8ae8d2cfc0b24fde0894ca72244c.png",
-            "http://i0.hdslb.com/bfs/bangumi/54806ca670379c9a3b85683712534bc4a3575de6.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/2d0aa02d85376775b95e8bfc0337304e1429a144.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/3ed6e14173584b7b6b630a5a91e5c06d78a0027d.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/0b301b83948eef01178aa2cd309055198dd99fdc.png",
-            "http://i0.hdslb.com/bfs/bangumi/d481bdcdeec5c9da98c6205d0773c73c3a732cf9.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/ab2994c0c74a2227b1ab16189bc4d9cb9beb9434.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/e214662f1eb565cffcc0341c73557972212d86fc.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/15e0c0bb80e94a5c441a8802456dcb99740727a2.png",
-            "http://i0.hdslb.com/bfs/bangumi/31fde6de968495f47b3bc99a4fc6a7b4e5f99f81.jpg",
-            "http://i0.hdslb.com/bfs/bangumi/image/7f2b308db3d98f1791b24a9efa9636a5042d8125.png",
-            "http://i0.hdslb.com/bfs/bangumi/image/8ab37bbb3951d6f49f78b7015f8ee5e7cc6747e7.jpg"
-    };
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
     Thread posterThread;
@@ -843,12 +803,6 @@ public class LauncherActivity extends Activity {
                     if (d2 != null) { bgv.setImageDrawable(d2); bgSet = true; }
                 } catch (Throwable ignored) {}
             }
-            if (!bgSet && POSTER_RES.length > 0) {
-                try {
-                    bgv.setImageResource(POSTER_RES[Math.abs(slot) % POSTER_RES.length]);
-                    bgSet = true;
-                } catch (Throwable ignored) {}
-            }
             if (!bgSet) bgv.setImageResource(TILE_BGS[tileBgIndex(t)]);
         }
         box.addView(bgv, new FrameLayout.LayoutParams(
@@ -909,7 +863,7 @@ public class LauncherActivity extends Activity {
     /** v67: 圆角容器 —— 只负责把子视图（卡通/海报底图 + 图标 + 名称）裁成圆角；
      *  选中发光阴影已改由背景 GlowDrawable（glowBg）绘制，这里不再自行画光。 */
     /** v69: 圆角容器 —— 裁剪四角圆角 + 焦点时在圆角内部画「向内渐淡」的发光阴影（靠圆角自动过渡，不再被外框直线裁断）。 */
-    /** v70: 圆角容器 —— 内容裁成圆角并四周留出光晕边距；焦点/按下时从圆角边缘向外画「雾状」光晕。 */
+    /** v71: 圆角容器 —— 内容裁成圆角（四周留出 14dp 光晕区）；焦点/按下时从圆角边缘向外画「雾状」光晕。 */
     static class RoundedBox extends FrameLayout {
         final float radius;
         final float d;
@@ -922,7 +876,7 @@ public class LauncherActivity extends Activity {
             super(c);
             d = getResources().getDisplayMetrics().density;
             radius = radiusDp * d;
-            pad = Math.round(d * 8f);   // 外留给光晕扩散的宽度
+            pad = Math.round(d * 14f);   // 光晕扩散区（外扩最大 14dp，最外层几乎透明）
             setPadding(pad, pad, pad, pad);
             gp.setStyle(Paint.Style.STROKE);
             setWillNotDraw(false);
@@ -940,33 +894,32 @@ public class LauncherActivity extends Activity {
             int w = getWidth();
             int h = getHeight();
             if (w <= 0 || h <= 0) { super.dispatchDraw(canvas); return; }
-
-            // 内容区 = 去掉 padding 的矩形
             float l = pad, t = pad, r = w - pad, bb = h - pad;
             if (r <= l || bb <= t) { super.dispatchDraw(canvas); return; }
 
             path.reset();
             path.addRoundRect(new RectF(l, t, r, bb), radius, radius, Path.Direction.CW);
 
-            // 1) 内容（子视图已按 padding 布局，直接裁圆角绘制）
+            // 内容：裁圆角
             canvas.save();
             canvas.clipPath(path);
             super.dispatchDraw(canvas);
             canvas.restore();
 
-            // 2) 雾状外发光：从圆角边缘逐层向外扩散，越往外越淡、越模糊
+            // 雾状外发光：从边缘向外，12 层指数衰减 + 大模糊，最外层在视图边界前淡到看不见
             if (isFocused() || isPressed()) {
-                int layers = 8;
+                int layers = 12;
                 float padF = pad;
                 for (int k = layers; k >= 1; k--) {
-                    float grow = padF * k / layers;                 // 外扩距离（逐层变大）
-                    float alpha = 70f * (float) Math.pow(0.70, k);   // 指数衰减 → 雾感
-                    gp.setStrokeWidth(d * (2.0f + k * 1.5f));
-                    gp.setColor((((int) Math.max(3, alpha)) << 24) | 0x3B82F6);
-                    gp.setShadowLayer(d * (3.5f + k * 1.8f), 0f, 0f,
-                            (((int) Math.max(5, alpha * 1.6f)) << 24) | 0x3B82F6);
+                    float grow = padF * k / layers;
+                    // 指数衰减：k=1(最贴边) 强，k=12(最外) 几乎为 0
+                    float alpha = 120f * (float) Math.exp(-(k - 1) / 3.2);
+                    gp.setStrokeWidth(d * (1.6f + grow * 0.55f));
+                    gp.setColor((((int) Math.max(2, alpha)) << 24) | 0x3B82F6);
+                    gp.setShadowLayer(d * (5f + grow * 1.1f), 0f, 0f,
+                            (((int) Math.max(3, alpha * 1.8f)) << 24) | 0x3B82F6);
                     rf.set(l - grow, t - grow, r + grow, bb + grow);
-                    float rr = radius + grow * 0.85f;
+                    float rr = radius + grow * 0.9f;
                     canvas.drawRoundRect(rf, rr, rr, gp);
                 }
                 gp.clearShadowLayer();
@@ -1800,38 +1753,17 @@ public class LauncherActivity extends Activity {
     }
 
     /** v64: 读本地已缓存的海报文件列表（按文件名排序）。 */
-    /** v68: 首启把 assets/posters 里的 24 张最新海报拷到私有目录（离线可用，4.4 也能用）。 */
-    void seedPostersFromAssets() {
-        try {
-            java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
-            if (!dir.exists()) dir.mkdirs();
-            java.io.File marker = new java.io.File(dir, ".seeded_v68");
-            if (marker.exists()) return;
-            String[] names = getAssets().list("posters");
-            if (names == null || names.length == 0) return;
-            int n = 0;
-            for (String nm : names) {
-                if (!nm.endsWith(".jpg")) continue;
-                java.io.File dst = new java.io.File(dir, nm);
-                if (dst.isFile() && dst.length() > 4096) { n++; continue; }
-                java.io.InputStream in = getAssets().open("posters/" + nm);
-                java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
-                byte[] buf = new byte[16384];
-                int r;
-                while ((r = in.read(buf)) > 0) o.write(buf, 0, r);
-                in.close(); o.flush(); o.close();
-                n++;
-            }
-            java.io.FileOutputStream m = new java.io.FileOutputStream(marker);
-            m.write("1".getBytes()); m.close();
-            L.i("海报: 从 assets 种入 " + n + " 张");
-        } catch (Throwable t) { L.i("海报 seed 失败: " + t); }
-    }
-
     void loadPosterCache() {
         try {
-            seedPostersFromAssets();
             java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
+            // v71: 不再内置海报 —— 老版本(<=70)缓存的 24 张内置图作废，清一次，改为联网重新下载
+            if (sp != null && sp.getInt("poster_ver", 0) < 71) {
+                try {
+                    java.io.File[] old = dir.listFiles();
+                    if (old != null) for (java.io.File f : old) { try { f.delete(); } catch (Throwable ig) {} }
+                } catch (Throwable ig) {}
+                sp.edit().putInt("poster_ver", 71).commit();
+            }
             posterFiles.clear();
             if (!dir.isDirectory()) return;
             java.io.File[] fs = dir.listFiles();
@@ -1893,10 +1825,6 @@ public class LauncherActivity extends Activity {
                 java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
                 if (!dir.exists()) dir.mkdirs();
                 int saved = 0;
-                // v65: 接口抓不到（如 4.4 上 https 不可用）就用静态兜底列表
-                if (merged.size() < 6) {
-                    for (String fb : POSTER_FALLBACK) merged.add(fb);
-                }
                 for (int i = 0; i < merged.size() && i < 24; i++) {
                     java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
                     if (dst.isFile() && dst.length() > 4096) { saved++; continue; }
