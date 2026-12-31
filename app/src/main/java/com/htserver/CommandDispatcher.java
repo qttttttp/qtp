@@ -496,7 +496,12 @@ public final class CommandDispatcher {
     private String doSetInput(String text) {
         String own = MainActivity.setOwnInput(text);
         if (own != null) return own;
-        // v86: 广播通道优先（实时输入同样尊重「输入通道」设置）
+        // v87: 设输入 —— 无障碍优先（真正 SET_TEXT 成功才算，内部已校验），
+        // 失败再按「输入通道」发广播/内置输入法，最后 root input text 兜底。
+        if (HtAccessibility.isReady()) {
+            if (HtAccessibility.setTextExact(text)) return "OK(已同步输入框 " + text.length() + " 字)";
+            L.w("无障碍 SET_TEXT 未生效，回退到广播/输入法通道");
+        }
         int ch1 = Prefs.inputChannel(ctx);
         if (ch1 == 1 || ch1 == 2) {
             boolean ok1 = ExternalIme.commit(ctx, text);
@@ -507,7 +512,10 @@ public final class CommandDispatcher {
             }
             if (ch1 == 1) return "ERR: 第三方广播发送失败（检查广播协议配置）";
         }
-        if (HtAccessibility.isReady()) return noRoot.setInputText(text);
+        if (ch1 == 0 || ch1 == 2) {
+            try { HtIme.inputText(ctx, text); } catch (Throwable ignored) {}
+            return "OK(设输入 " + text + " via 内置输入法)（未采用无障碍替换）";
+        }
         if (useRoot() && env.inputText) {
             // 无无障碍：只能追加（input text 无法替换），如实说明
             String escaped = text.replace(" ", "%s").replace("'", "'\\''");

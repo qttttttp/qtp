@@ -48,7 +48,9 @@ public final class ExternalIme {
     /** 预设按钮模板：偶数下标=按钮名，奇数下标=配置串（成对）。 */
     public static final String[] PRESETS = {
             "中文兔",   "A|com.ok.text\nE|s|text|a%TEXT%",
-            "ok影视",   "A|com.ok.text\nE|s|text|%TEXT%",
+            // v87b: 与 Tasker 实测成功的写法对齐 —— 必须显式写 PKG|com.ok，
+            // Android 8+ 隐式广播会被系统限制（尤其 API 30+ 包可见性过滤），不带包名对方收不到
+            "ok影视",   "A|com.ok.text\nPKG|com.ok\nE|s|text|%TEXT%",
             "ADB输入法",    "A|ADB_INPUT_TEXT\nE|s|msg|%TEXT%",
             "MX Player",   DEFAULT_PLAYER_CFG,
             "MX Player Pro",
@@ -177,8 +179,35 @@ public final class ExternalIme {
                 ctx.startActivity(i);
                 L.i("播放器 Activity 已启动(" + rep(c.pkg, text) + "): " + rep(c.data, text));
             } else {
-                ctx.sendBroadcast(i);
-                L.i("广播已发出: " + i.getAction());
+                // v87: 广播兜底投递 —— 带 FLAG_INCLUDE_STOPPED_PACKAGES（接收方在停止态也能收到）；
+                // 若配置里没写 PKG，按 action 解析出所有能接收的包，逐个显式 setPackage 投递，
+                // 避免 Android 8+ 隐式广播限制让接收方（ok影视这类）收不到。
+                i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+                String pkg = i.getPackage();
+                int sentCnt = 1;
+                if (pkg == null || pkg.length() == 0) {
+                    try {
+                        java.util.List<android.content.pm.ResolveInfo> ris =
+                                ctx.getPackageManager().queryBroadcastReceivers(i, 0);
+                        java.util.Set<String> done = new java.util.HashSet<String>();
+                        done.add(ctx.getPackageName());
+                        for (int k = 0; k < ris.size(); k++) {
+                            String p2 = ris.get(k).activityInfo == null ? null
+                                    : ris.get(k).activityInfo.packageName;
+                            if (p2 == null || p2.length() == 0 || done.contains(p2)) continue;
+                            done.add(p2);
+                            Intent i2 = new Intent(i);
+                            i2.setPackage(p2);
+                            ctx.sendBroadcast(i2);
+                            sentCnt++;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                if (sentCnt == 1) ctx.sendBroadcast(i);
+                L.i("广播已发出: " + i.getAction()
+                        + " pkg=" + (pkg == null ? "(未指定)" : pkg)
+                        + " 投递包数=" + sentCnt
+                        + " extras=" + i.getExtras());
             }
             return true;
         } catch (Throwable t) {

@@ -627,6 +627,17 @@ public class HtAccessibility extends AccessibilityService {
             }
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
             boolean ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            // v87: 校验 SET_TEXT 真的写进去了（部分自定义输入框/WebView 会返回 true 但实际没变），
+            // 未生效就返回 false，让上层回退到广播/输入法通道。
+            if (ok) {
+                try {
+                    node.refresh();
+                    CharSequence after = node.getText();
+                    if (after == null || !value.contentEquals(after)) ok = false;
+                } catch (Throwable ignored) {
+                    ok = false;
+                }
+            }
             node.recycle();
             return ok;
         } catch (Throwable t) {
