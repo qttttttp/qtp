@@ -106,6 +106,14 @@ public final class CommandDispatcher {
             if ("滑动".equals(name)) return doSwipe(arg);
             if ("滑动方向".equals(name)) return doSwipeDir(arg);
             if ("右击".equals(name)) return doRightClick();
+            if ("准备输入".equals(name)) {
+                synchronized (inputLock) { inputBuf = ""; }
+                return "OK(准备输入)";
+            }
+            if ("结束输入".equals(name)) {
+                synchronized (inputLock) { inputBuf = null; }
+                return "OK(结束输入)";
+            }
             if ("输入".equals(name)) return doInput(arg);
             if ("设输入".equals(name)) return doSetInput(arg);
             if ("截屏".equals(name)) return doScreenshot(arg);
@@ -454,7 +462,20 @@ public final class CommandDispatcher {
     //------------------------------------------------------------------
     // 文字输入
     //------------------------------------------------------------------
+    // v93: 仅输入会话记忆 —— ht遥控 打开输入框时发 ~准备输入~，此后 ~输入~ 增量在这里累加，
+    // 广播出去的是「累计后的完整文本」，避免接收方 setText(增量) 把之前内容顶掉。
+    // ~设输入~ 视为整段输入：会话中则按新全文覆盖记忆，未会话时清空；~结束输入~ 清空。
+    private final Object inputLock = new Object();
+    private String inputBuf = null;    // null = 未开始会话
+
     private String doInput(String text) {
+        // v93: 仅输入会话 —— 增量累加为完整文本后再发（空串照旧发，用来清最后一个字）
+        synchronized (inputLock) {
+            if (inputBuf != null) {
+                inputBuf = inputBuf + (text == null ? "" : text);
+                text = inputBuf;
+            }
+        }
         // v44: 本应用自身在前台且有聚焦输入框时直接写入（不需要 root/无障碍/输入法）
         String own = MainActivity.appendOwnInput(text);
         if (own != null) return own;
@@ -502,6 +523,11 @@ public final class CommandDispatcher {
      * 无障碍 ACTION_SET_TEXT 整体重写；客户端每次发全文，天然无乱序问题。
      */
     private String doSetInput(String text) {
+        // v93: 整段替换 —— 会话中把记忆更新为新全文（后续增量接着累积，不丢前文）；
+        // 未开始会话时清除记忆（等下次 ~输入~ 重新开始记）。
+        synchronized (inputLock) {
+            inputBuf = (inputBuf != null) ? (text == null ? "" : text) : null;
+        }
         String own = MainActivity.setOwnInput(text);
         if (own != null) return own;
         // v88: 设输入也按「输入通道」定优先级 ——

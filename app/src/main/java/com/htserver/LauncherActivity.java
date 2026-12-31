@@ -643,8 +643,9 @@ public class LauncherActivity extends Activity {
 
     void showFocused(boolean drawerOpen, View target) {
         try {
+            // v94: 主界面（非抽屉）不重算纵向滚动 —— 之前每次左右切换焦点都会 scrollToShow，
+            // 把整屏往上顶一下（时钟被滚出视野、标签跳动）。抽屉里仍按需滚动。
             if (drawerOpen && drawerScroll != null) scrollToShow(drawerScroll, target, 24);
-            else if (scroll != null) scrollToShow(scroll, target, 40);
         } catch (Throwable ignored) {}
         try {
             if (!drawerOpen && target != null) {
@@ -948,6 +949,12 @@ public class LauncherActivity extends Activity {
         }
 
         @Override
+        public void setBackgroundDrawable(android.graphics.drawable.Drawable bg) {
+            super.setBackgroundDrawable(bg);
+            try { setDefaultFocusHighlightEnabled(false); } catch (Throwable ignored) {}
+        }
+
+        @Override
         protected void dispatchDraw(Canvas canvas) {
             int w = getWidth();
             int h = getHeight();
@@ -962,24 +969,13 @@ public class LauncherActivity extends Activity {
             boolean on = isFocused() || isPressed();
 
             if (on) {
-                // 向外：实心圆角矩形 + 模糊阴影（模糊半径逐层加大，且都 < pad，不会撞到视图边缘）
-                gp.setStyle(Paint.Style.FILL);
-                float[][] outer = {
-                        {6f, 1.00f, 70, 0.0f},
-                        {10f, 1.20f, 46, 1.2f},
-                        {14f, 0.80f, 26, -1.6f},
-                        {17f, 1.45f, 12, 2.2f}
-                };
-                for (int i = 0; i < outer.length; i++) {
-                    float blur = d * outer[i][0];
-                    float rr = radius * outer[i][1];
-                    int alpha = (int) outer[i][2];
-                    float off = d * outer[i][3];
-                    gp.setColor((alpha << 24) | 0x5EEAD4);
-                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 60) << 24) | 0x14B8A6);
-                    canvas.drawRoundRect(new RectF(rf.left + off, rf.top - off,
-                            rf.right - off, rf.bottom + off), rr, rr, gp);
-                }
+                // v94: 单层圆角描边 + 模糊阴影（贴图标圆角），不再叠 4 层不同半径的实心矩形，
+                // 避免看起来像个大方形框
+                gp.setStyle(Paint.Style.STROKE);
+                gp.setStrokeWidth(d * 2f);
+                gp.setColor(0x995EEAD4);
+                gp.setShadowLayer(d * 12f, 0f, 0f, 0xFF14B8A6);
+                canvas.drawRoundRect(rf, radius, radius, gp);
                 gp.clearShadowLayer();
             }
 
@@ -990,22 +986,12 @@ public class LauncherActivity extends Activity {
             canvas.restore();
 
             if (on) {
-                // 向内：贴圆角边缘的模糊描边，一半渗进图片里
+                // v94: 向内一层柔光（贴圆角内缘），层次少一点更柔和
                 gp.setStyle(Paint.Style.STROKE);
-                float[][] inner = {
-                        {6f, 4.0f, 52},
-                        {11f, 7.0f, 30},
-                        {16f, 10.5f, 15}
-                };
-                for (int i = 0; i < inner.length; i++) {
-                    float blur = d * inner[i][0];
-                    float sw = d * inner[i][1];
-                    int alpha = (int) inner[i][2];
-                    gp.setStrokeWidth(sw);
-                    gp.setColor((alpha << 24) | 0xA5F3FC);
-                    gp.setShadowLayer(blur, 0f, 0f, (Math.min(255, alpha + 70) << 24) | 0x2DD4BF);
-                    canvas.drawRoundRect(rf, radius, radius, gp);
-                }
+                gp.setStrokeWidth(d * 3f);
+                gp.setColor(0x70A5F3FC);
+                gp.setShadowLayer(d * 5f, 0f, 0f, 0xCC2DD4BF);
+                canvas.drawRoundRect(rf, radius, radius, gp);
                 gp.clearShadowLayer();
             }
         }
