@@ -74,9 +74,10 @@ public final class CommandDispatcher {
     /** 是否使用 root 引擎（按模式 + 当前能力）。 */
     private boolean useRoot() {
         int mode = Prefs.mode(ctx);
-        if (mode == 1) return env.root;           // 强制 root
+        // v90: “有 shell 通道” = root（su）或本地 ADB 引擎（127.0.0.1:5555，shell 身份）
+        if (mode == 1) return env.root;           // 强制 root（只用 su）
         if (mode == 2) return false;              // 强制无障碍
-        return env.root;                          // 自动：有 root 用 root
+        return env.root || env.adbLocal;          // 自动：有 root 用 root，否则用本地 ADB
     }
 
     /** 是否可以使用无障碍引擎。 */

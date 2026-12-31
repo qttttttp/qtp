@@ -22,12 +22,16 @@ public final class RootEnv {
     public boolean screencap = false;
     public boolean sendevent = false;
     public String touchDevice = null;
+    public boolean adbLocal = false;      // v90: 本地 ADB 引擎（127.0.0.1:5555）是否可用
     public boolean a11y = false;          // 无障碍服务是否已开启（系统勾选）
     public boolean a11yConnected = false; // 无障碍服务是否已连接（进程在跑）
     public boolean projection = false;    // MediaProjection 是否已授权
 
     public void detect(Context ctx) {
         root = Shell.hasRoot();
+        // v90: 本地 ADB 引擎探测（无 root 时代替 root 做 input/screencap/am 等）
+        adbLocal = AdbLocal.available();
+        L.i("本地 ADB 引擎(127.0.0.1:5555): " + (adbLocal ? "可用（无 root 时用它做按键/截屏）" : "不可用"));
 
         String input = Shell.exec("input", 3000).toLowerCase(Locale.US);
         inputKeyevent = input.contains("keyevent");
@@ -48,7 +52,8 @@ public final class RootEnv {
         projection = CaptureManager.authorized();
 
         L.i("能力: api=" + android.os.Build.VERSION.SDK_INT
-                + " root=" + root + " a11y(系统勾选)=" + a11y + " a11y(已连接)=" + a11yConnected
+                + " root=" + root + " adbLocal=" + adbLocal
+                + " a11y(系统勾选)=" + a11y + " a11y(已连接)=" + a11yConnected
                 // a11y截图需 API 30+；此处只看系统是否支持（服务可能在本次启动后才连上，
                 // 实际截图时会实时判断 HtAccessibility.canShot()）
                 + " a11y截图(系统支持)=" + (android.os.Build.VERSION.SDK_INT >= 30)
@@ -59,21 +64,26 @@ public final class RootEnv {
                 + " sendevent=" + sendevent + " dev=" + touchDevice);
     }
 
-    /** 是否具备模拟按键能力（需要 root + input keyevent）。 */
+    /** v90: 是否有特权 shell 通道 —— root（su）或本地 ADB 引擎（127.0.0.1:5555，shell 身份）。 */
+    public boolean hasShell() {
+        return root || adbLocal;
+    }
+
+    /** 是否具备模拟按键能力（root 或本地 ADB + input keyevent）。 */
     public boolean canKey() {
-        return root && inputKeyevent;
+        return hasShell() && inputKeyevent;
     }
 
     public boolean canTap() {
-        return root && (inputTap || (sendevent && touchDevice != null));
+        return hasShell() && (inputTap || (sendevent && touchDevice != null));
     }
 
     public boolean canSwipe() {
-        return root && (inputSwipe || (sendevent && touchDevice != null));
+        return hasShell() && (inputSwipe || (sendevent && touchDevice != null));
     }
 
     public boolean canScreenshot() {
-        return root && screencap;
+        return hasShell() && screencap;
     }
 
     /**

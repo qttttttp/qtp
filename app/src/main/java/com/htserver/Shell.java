@@ -100,7 +100,25 @@ public final class Shell {
         }
     }
 
+    // v90: 本地 ADB 引擎（设备自带的 network adb 127.0.0.1:5555）。
+    // 无 root 或 /system nosuid 导致 su 无效时，用它拿到 shell 身份执行 input/screencap/am 等。
+    private static volatile boolean adbEngine = true;
+
+    public static void setAdbEngine(boolean on) { adbEngine = on; AdbLocal.resetCache(); }
+
+    /** 是否使用本地 ADB 引擎（当前无 root 且 adb 可用）。 */
+    public static boolean useAdb() {
+        if (!adbEngine) return false;
+        if (hasRoot()) return false;
+        return AdbLocal.available();
+    }
+
     private static String execRaw(String cmd, long timeoutMs, boolean useRoot) {
+        // v90: 本地 ADB 优先（比 root 更通用：nosuid 的盒子 root 无效，adb shell 是 uid 2000 有余权）
+        if (useRoot && adbEngine && !hasRoot() && AdbLocal.available()) {
+            String out = AdbLocal.exec(cmd + " 2>&1", timeoutMs);
+            if (out != null) return out;
+        }
         boolean su = useRoot && hasRoot();
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         // 合并 stderr 到 stdout，方便把权限错误显示到界面
@@ -220,6 +238,11 @@ public final class Shell {
         // 用独立的截图锁：screencap 可长达 8 秒，不能占用短命令锁 CMD_LOCK，
         // 否则图片端口截图期间命令端口的音量/按键全部饿死。
         synchronized (CAPTURE_LOCK) {
+        // v90: 本地 ADB 引擎优先（exec: 通道，二进制安全）
+        if (adbEngine && !hasRoot() && AdbLocal.available()) {
+            byte[] ab = AdbLocal.execBytes(cmd, timeoutMs);
+            if (ab != null && ab.length > 0) return ab;
+        }
         boolean su = hasRoot();
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         String full = inner;

@@ -19,11 +19,11 @@ public final class TouchInjector {
     public String tap(int x, int y) {
         lastX = x;
         lastY = y;
-        if (env.root && env.inputTap) {
+        if ((env.root || env.adbLocal) && env.inputTap) {
             String out = Shell.exec("input tap " + x + " " + y, 4000);
             return ok(out);
         }
-        if (env.root && env.sendevent && env.touchDevice != null) {
+        if ((env.root || env.adbLocal) && env.sendevent && env.touchDevice != null) {
             return sendTap(x, y, 60);
         }
         return "ERR: 无 root 或设备不支持点击（input tap / sendevent 均不可用）";
@@ -31,12 +31,12 @@ public final class TouchInjector {
 
     public String swipe(int x1, int y1, int x2, int y2, int durationMs) {
         if (durationMs <= 0) durationMs = 200;
-        if (env.root && env.inputSwipe) {
+        if ((env.root || env.adbLocal) && env.inputSwipe) {
             String out = Shell.exec("input swipe " + x1 + " " + y1 + " " + x2 + " " + y2
                     + " " + durationMs, 5000);
             return ok(out);
         }
-        if (env.root && env.sendevent && env.touchDevice != null) {
+        if ((env.root || env.adbLocal) && env.sendevent && env.touchDevice != null) {
             return sendSwipe(x1, y1, x2, y2, durationMs);
         }
         return "ERR: 无 root 或设备不支持滑动（input swipe / sendevent 均不可用）";
@@ -58,7 +58,7 @@ public final class TouchInjector {
                     + " 800", 5000);
             return ok(out);
         }
-        if (env.root && env.sendevent && env.touchDevice != null) {
+        if ((env.root || env.adbLocal) && env.sendevent && env.touchDevice != null) {
             return sendTap(x, y, 800);
         }
         return "ERR: 无 root 或设备不支持长按";
