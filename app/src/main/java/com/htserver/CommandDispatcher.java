@@ -496,12 +496,10 @@ public final class CommandDispatcher {
     private String doSetInput(String text) {
         String own = MainActivity.setOwnInput(text);
         if (own != null) return own;
-        // v87: 设输入 —— 无障碍优先（真正 SET_TEXT 成功才算，内部已校验），
-        // 失败再按「输入通道」发广播/内置输入法，最后 root input text 兜底。
-        if (HtAccessibility.isReady()) {
-            if (HtAccessibility.setTextExact(text)) return "OK(已同步输入框 " + text.length() + " 字)";
-            L.w("无障碍 SET_TEXT 未生效，回退到广播/输入法通道");
-        }
+        // v88: 设输入也按「输入通道」定优先级 ——
+        // 实测 ok影视 搜索框 无障碍 ACTION_SET_TEXT 会返回 true 且节点回读也一致，
+        // 但界面文字没变（旧版报「OK(已同步输入框)」却没输入）。通道选了广播就发广播，
+        // 不再被无障碍的“假成功”挡住；无障碍只作兜底。
         int ch1 = Prefs.inputChannel(ctx);
         if (ch1 == 1 || ch1 == 2) {
             boolean ok1 = ExternalIme.commit(ctx, text);
@@ -510,11 +508,20 @@ public final class CommandDispatcher {
                 String via1 = "第三方广播" + (ch1 == 2 ? "+内置输入法" : "");
                 return "OK(设输入 " + text + " via " + via1 + ")";
             }
-            if (ch1 == 1) return "ERR: 第三方广播发送失败（检查广播协议配置）";
+            if (ch1 == 1) {
+                // 仅第三方广播 + 发送失败 → 尝试无障碍后报错
+                if (HtAccessibility.isReady() && HtAccessibility.setTextExact(text))
+                    return "OK(已同步输入框 " + text.length() + " 字)（广播失败，走无障碍）";
+                return "ERR: 第三方广播发送失败（检查广播协议配置）";
+            }
+            // ch==2 广播失败 → 继续往下试无障碍/内置
+        }
+        if (HtAccessibility.isReady() && HtAccessibility.setTextExact(text)) {
+            return "OK(已同步输入框 " + text.length() + " 字)";
         }
         if (ch1 == 0 || ch1 == 2) {
             try { HtIme.inputText(ctx, text); } catch (Throwable ignored) {}
-            return "OK(设输入 " + text + " via 内置输入法)（未采用无障碍替换）";
+            return "OK(设输入 " + text + " via 内置输入法)（无障碍未生效）";
         }
         if (useRoot() && env.inputText) {
             // 无无障碍：只能追加（input text 无法替换），如实说明
