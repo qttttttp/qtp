@@ -218,7 +218,8 @@ public final class ExternalIme {
 
     /** 输入法上屏广播（兼容旧调用）：优先完整配置串，回退旧三项。 */
     public static boolean commit(Context ctx, String text) {
-        if (text == null || text.length() == 0) return false;
+        // v92: 空字符串也要发广播 —— 接收方靠 text="" 清掉最后一个字
+        if (text == null) text = "";
         String cfg = Prefs.extIntentCfg(ctx);
         if (cfg != null && cfg.trim().length() > 0) {
             boolean ok = send(ctx, cfg, text);

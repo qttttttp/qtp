@@ -312,7 +312,14 @@ public final class CommandDispatcher {
     private String doKey(String arg) {
         int kc = KeyMap.resolve(arg);
         if (kc == KeyMap.SHUTDOWN) {
-            if (useRoot()) return ok(Shell.exec("reboot -p", 6000));
+            if (useRoot()) {
+                // v91: 先回包再执行关机，否则 reboot 断开连接，客户端报 SocketTimeoutException
+                new Thread(new Runnable() { public void run() {
+                    try { Thread.sleep(800); } catch (Throwable ignored) {}
+                    Shell.exec("reboot -p", 6000);
+                } }).start();
+                return "OK(即将关机)";
+            }
             return noRoot.key(kc, false);         // 无 root：电源菜单
         }
         if (kc < 0) return "ERR: 未知按键 " + arg;
