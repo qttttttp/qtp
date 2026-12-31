@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -69,31 +70,58 @@ public class MainActivity extends Activity {
     /** 拿不到系统剪贴板时的最后兜底：发剪贴/前台读的缓存综合判断交给调用方，这里仅返回前台缓存。 */
     public static String foreClipCache() { return sForeClip; }
 
+    /**
+     * v89: 本应用输入框的写操作必须在主线程执行 —— ~输入~ / ~设输入~ 的调用发生在 HTTP 工作线程，
+     * 在 Android 17（api 37）上从工作线程直接改 EditText 会导致界面卡死（跨线程访问 View）。
+     * 这里在没有主线程 Looper 的线程里 post 到主线程执行，最多等 1.5 秒后在调用线程取回结果。
+     */
+    private static String runOnUiLocked(final EditText et, final String text, final boolean append) {
+        final String[] holder = new String[1];
+        Runnable task = new Runnable() {
+            public void run() {
+                try {
+                    if (append) {
+                        int s = Math.max(0, Math.min(et.getSelectionStart(), et.getText().length()));
+                        et.getText().insert(s, text);
+                        holder[0] = "OK(本应用输入框追加 " + text.length() + " 字)";
+                    } else {
+                        et.setText(text);
+                        et.setSelection(text.length());
+                        holder[0] = "OK(本应用输入框设为 " + text.length() + " 字)";
+                    }
+                } catch (Throwable ignored) {}
+            }
+        };
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                task.run();
+                return holder[0];
+            }
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            et.post(new Runnable() {
+                public void run() {
+                    task.run();
+                    latch.countDown();
+                }
+            });
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return holder[0];
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** 本应用在前台、且有聚焦的输入框时，把文本直接写进该输入框（本进程内操作，不需要任何权限）。 */
     public static String appendOwnInput(String text) {
         EditText et = ownFocusedEdit();
         if (et == null) return null;
-        String t = text == null ? "" : text;
-        try {
-            int s = Math.max(0, Math.min(et.getSelectionStart(), et.getText().length()));
-            et.getText().insert(s, t);
-            return "OK(本应用输入框追加 " + t.length() + " 字)";
-        } catch (Throwable ex) {
-            return null;
-        }
+        return runOnUiLocked(et, text == null ? "" : text, true);
     }
 
     public static String setOwnInput(String text) {
         EditText et = ownFocusedEdit();
         if (et == null) return null;
-        String t = text == null ? "" : text;
-        try {
-            et.setText(t);
-            et.setSelection(t.length());
-            return "OK(本应用输入框设为 " + t.length() + " 字)";
-        } catch (Throwable ex) {
-            return null;
-        }
+        return runOnUiLocked(et, text == null ? "" : text, false);
     }
 
     private static EditText ownFocusedEdit() {
