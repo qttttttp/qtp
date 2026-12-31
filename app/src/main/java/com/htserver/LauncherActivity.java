@@ -84,6 +84,9 @@ public class LauncherActivity extends Activity {
     View headerView;
     Button ctrlBtn, dServerBtn, dCloseBtn;
     public static LauncherActivity inst;
+    // v86b: 桌面模式下当前获得焦点的输入框（AlertDialog 里的 EditText），
+    // 供 MainActivity.appendOwnInput / setOwnInput 直写，解决 ht遥控 ~输入~ 写不进去
+    public static EditText activeEdit;
     final List<View> tileBtns = new ArrayList<View>();
     final List<View> drawerCells = new ArrayList<View>();
     // v56: 抽屉分批加载
@@ -104,10 +107,12 @@ public class LauncherActivity extends Activity {
     // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
     /** v74: 豆瓣「按最近更新」三个分类：0=电影、1=电视剧、2=动漫。
      *  大图标按 电影1 / 电视剧1 / 动漫1 / 电影2 / 电视剧2 / 动漫2 … 依次循环取图。 */
+    // v85b: 豆瓣 /j/search_subjects 接口（HTTP 直连可用，老安卓 4.4 TLS 也不受影响）
+    // 1=电影热门 2=国产剧 3=动画电影（原 new_search_subjects 的「动漫」标签已无数据）
     static final String[] POSTER_URLS = {
-            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E7%94%B5%E5%BD%B1&start=0",
-            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E5%9B%BD%E4%BA%A7%E5%89%A7&start=0",
-            "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=%E5%8A%A8%E6%BC%AB&start=0"
+            "http://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=20&page_start=0",
+            "http://movie.douban.com/j/search_subjects?type=tv&tag=%E5%9B%BD%E4%BA%A7%E5%89%A7&page_limit=20&page_start=0",
+            "http://movie.douban.com/j/search_subjects?type=movie&tag=%E5%8A%A8%E7%94%BB&page_limit=20&page_start=0"
     };
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
@@ -1763,11 +1768,14 @@ public class LauncherActivity extends Activity {
         et.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             public void onFocusChange(View v, boolean has) {
                 if (has) {
+                    activeEdit = et;
                     try {
                         android.view.inputmethod.InputMethodManager imm =
                                 (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                         if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
                     } catch (Throwable ignored) {}
+                } else if (activeEdit == et) {
+                    activeEdit = null;
                 }
             }
         });
@@ -2285,12 +2293,12 @@ public class LauncherActivity extends Activity {
         try {
             java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
             // v71: 不再内置海报 —— 老版本(<=70)缓存的 24 张内置图作废，清一次，改为联网重新下载
-            if (sp != null && sp.getInt("poster_ver", 0) < 77) {
+            if (sp != null && sp.getInt("poster_ver", 0) < 85) {
                 try {
                     java.io.File[] old = dir.listFiles();
                     if (old != null) for (java.io.File f : old) { try { f.delete(); } catch (Throwable ig) {} }
                 } catch (Throwable ig) {}
-                sp.edit().putInt("poster_ver", 77).commit();
+                sp.edit().putInt("poster_ver", 85).commit();
                 cacheInvalidated = true;
             }
             posterFiles.clear();
@@ -2371,7 +2379,7 @@ public class LauncherActivity extends Activity {
                     java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
                     if (!force && dst.isFile() && dst.length() > 4096) { saved++; continue; }
                     if (force) { try { dst.delete(); } catch (Throwable ig) {} }
-                    byte[] b = httpGetBytes(merged.get(i), "https://movie.douban.com/", 4 * 1024 * 1024);
+                    byte[] b = httpGetBytes(merged.get(i), "http://movie.douban.com/", 4 * 1024 * 1024);
                     if (b == null || b.length < 4096) continue;
                     java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
                     o.write(b); o.flush(); o.close();
@@ -2441,7 +2449,20 @@ public class LauncherActivity extends Activity {
         // v69: 手动跟随重定向（Java 的 setInstanceFollowRedirects 不跟随 http→https 的 301/307）
         String cur = url;
         for (int hop = 0; hop < 6; hop++) {
-            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(cur).openConnection();
+            // v85: TLS 兼容 —— Android 4.4 默认不启用 TLS1.2、系统 CA 也没有 DigiCert 根，
+            // 豆瓣 https 握手必失败 → 海报「候选 0 张」。这里强制 TLS1.2 并放行证书校验。
+            java.net.URLConnection uc0 = new java.net.URL(cur).openConnection();
+            if (uc0 instanceof javax.net.ssl.HttpsURLConnection) {
+                try {
+                    javax.net.ssl.HttpsURLConnection hc0 = (javax.net.ssl.HttpsURLConnection) uc0;
+                    javax.net.ssl.SSLSocketFactory sf = tlsAnyFactory();
+                    if (sf != null) hc0.setSSLSocketFactory(sf);
+                    hc0.setHostnameVerifier(new javax.net.ssl.HostnameVerifier() {
+                        public boolean verify(String hostname, javax.net.ssl.SSLSession session) { return true; }
+                    });
+                } catch (Throwable ignored) {}
+            }
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) uc0;
             c.setConnectTimeout(9000);
             c.setReadTimeout(15000);
             c.setInstanceFollowRedirects(false);
@@ -2474,6 +2495,60 @@ public class LauncherActivity extends Activity {
             return bo.toByteArray();
         }
         return null;
+    }
+
+    // v85: 旧系统 TLS 兼容工厂 —— 信任所有证书 + 强制开启 TLSv1.2
+    private static javax.net.ssl.SSLSocketFactory tlsAnyFactory() {
+        try {
+            javax.net.ssl.TrustManager[] tm = new javax.net.ssl.TrustManager[]{
+                    new javax.net.ssl.X509TrustManager() {
+                        public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                            return new java.security.cert.X509Certificate[0];
+                        }
+                        public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                        public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                    }
+            };
+            javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLS");
+            sc.init(null, tm, new java.security.SecureRandom());
+            final javax.net.ssl.SSLSocketFactory base = sc.getSocketFactory();
+            return new javax.net.ssl.SSLSocketFactory() {
+                private java.net.Socket tune(java.net.Socket s) {
+                    if (s instanceof javax.net.ssl.SSLSocket) {
+                        try {
+                            javax.net.ssl.SSLSocket ss = (javax.net.ssl.SSLSocket) s;
+                            String[] sup = ss.getSupportedProtocols();
+                            java.util.List<String> pick = new java.util.ArrayList<String>();
+                            for (int i = 0; i < sup.length; i++) {
+                                if ("TLSv1.2".equals(sup[i]) || "TLSv1.1".equals(sup[i]) || "TLSv1".equals(sup[i]))
+                                    pick.add(sup[i]);
+                            }
+                            if (!pick.isEmpty()) ss.setEnabledProtocols(pick.toArray(new String[0]));
+                        } catch (Throwable ignored) {}
+                    }
+                    return s;
+                }
+                public String[] getDefaultCipherSuites() { return base.getDefaultCipherSuites(); }
+                public String[] getSupportedCipherSuites() { return base.getSupportedCipherSuites(); }
+                public java.net.Socket createSocket(java.net.Socket s, String h, int p, boolean autoClose) throws java.io.IOException {
+                    return tune(base.createSocket(s, h, p, autoClose));
+                }
+                public java.net.Socket createSocket(String h, int p) throws java.io.IOException {
+                    return tune(base.createSocket(h, p));
+                }
+                public java.net.Socket createSocket(String h, int p, java.net.InetAddress la, int lp) throws java.io.IOException {
+                    return tune(base.createSocket(h, p, la, lp));
+                }
+                public java.net.Socket createSocket(java.net.InetAddress h, int p) throws java.io.IOException {
+                    return tune(base.createSocket(h, p));
+                }
+                public java.net.Socket createSocket(java.net.InetAddress h, int p, java.net.InetAddress la, int lp) throws java.io.IOException {
+                    return tune(base.createSocket(h, p, la, lp));
+                }
+            };
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     /** 应用桌面背景：壁纸用底层 ImageView 全屏 CENTER_CROP 铺满。无图则用底色。 */

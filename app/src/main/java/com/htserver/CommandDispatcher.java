@@ -450,6 +450,20 @@ public final class CommandDispatcher {
         // v44: 本应用自身在前台且有聚焦输入框时直接写入（不需要 root/无障碍/输入法）
         String own = MainActivity.appendOwnInput(text);
         if (own != null) return own;
+        // v86: 广播输入通道优先 —— 选了「第三方广播(1)」或「内置+广播(2)」时，
+        // 先按「广播 输入法/播放器」里配置的 Intent 发广播，不再被 root 分支吞掉
+        // （之前 root 模式下 doInput 直接走 input text，com.ok.text 这类广播从没发出去过）。
+        int ch0 = Prefs.inputChannel(ctx);
+        if (ch0 == 1 || ch0 == 2) {
+            boolean ok0 = ExternalIme.commit(ctx, text);
+            if (ch0 == 2) { try { HtIme.inputText(ctx, text); } catch (Throwable ignored) {} }
+            if (ok0) {
+                String via0 = "第三方广播" + (ch0 == 2 ? "+内置输入法" : "");
+                return "OK(输入 " + text + " via " + via0 + ")";
+            }
+            if (ch0 == 1) return "ERR: 第三方广播发送失败（检查广播协议配置）";
+            // ch0==2 且广播失败 → 继续走下面的 root/无障碍兜底
+        }
         if (useRoot()) {
             boolean ascii = true;
             for (int i = 0; i < text.length(); i++) {
@@ -482,6 +496,17 @@ public final class CommandDispatcher {
     private String doSetInput(String text) {
         String own = MainActivity.setOwnInput(text);
         if (own != null) return own;
+        // v86: 广播通道优先（实时输入同样尊重「输入通道」设置）
+        int ch1 = Prefs.inputChannel(ctx);
+        if (ch1 == 1 || ch1 == 2) {
+            boolean ok1 = ExternalIme.commit(ctx, text);
+            if (ch1 == 2) { try { HtIme.inputText(ctx, text); } catch (Throwable ignored) {} }
+            if (ok1) {
+                String via1 = "第三方广播" + (ch1 == 2 ? "+内置输入法" : "");
+                return "OK(设输入 " + text + " via " + via1 + ")";
+            }
+            if (ch1 == 1) return "ERR: 第三方广播发送失败（检查广播协议配置）";
+        }
         if (HtAccessibility.isReady()) return noRoot.setInputText(text);
         if (useRoot() && env.inputText) {
             // 无无障碍：只能追加（input text 无法替换），如实说明

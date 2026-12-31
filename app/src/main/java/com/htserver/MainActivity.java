@@ -98,11 +98,22 @@ public class MainActivity extends Activity {
 
     private static EditText ownFocusedEdit() {
         MainActivity a = instance;
-        if (a == null || a.isFinishing()) return null;
+        if (a != null && !a.isFinishing()) {
+            try {
+                if (a.hasWindowFocus()) {
+                    View v = a.getCurrentFocus();
+                    if (v instanceof EditText) return (EditText) v;
+                }
+            } catch (Throwable ignored) {}
+        }
+        // v86b: 桌面模式（LauncherActivity 的 AlertDialog 输入框）—— 之前只看 MainActivity.instance，
+        // 桌面弹窗里的输入框写了也返回 null，于是掉到 root 的 input text 分支（中文输不进去）。
         try {
-            if (!a.hasWindowFocus()) return null;
-            View v = a.getCurrentFocus();
-            if (v instanceof EditText) return (EditText) v;
+            EditText le = LauncherActivity.activeEdit;
+            if (le != null && le.isShown() && le.getWindowToken() != null
+                    && (le.hasWindowFocus() || le.isFocused())) {
+                return le;
+            }
         } catch (Throwable ignored) {}
         return null;
     }
