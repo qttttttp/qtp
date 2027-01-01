@@ -881,24 +881,24 @@ public class LauncherActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
-        // v68: 名称区底部遮罩 —— 中间深、向左右两边渐隐的半透明渐变，保证文字可读
+        // v105: 名称区底部遮罩 —— 高度只覆盖文字下方5dp到上方5dp（总高dp38，居中对齐文字中心），
+        // 渐变用多段平滑色阶，消除规则边界，保证文字可读
         View scrim = new View(this);
-        // v99b: 遮罩同时保留左右渐隐 + 底部向上渐隐，用 LayerDrawable 叠加两个方向的渐变
         GradientDrawable gdH = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0x00000000, 0x99000000, 0xCC000000, 0x99000000, 0x00000000});
+                new int[]{0x00000000, 0x2A000000, 0x55000000, 0x80000000, 0xAA000000,
+                        0xCC000000, 0xCC000000, 0xAA000000, 0x80000000, 0x55000000, 0x2A000000, 0x00000000});
         GradientDrawable gdV = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, 0xCC000000, 0x00000000}); // v102: 中心最深，上下渐隐
+                new int[]{0x00000000, 0x1A000000, 0x33000000, 0x4D000000, 0x66000000, 0x80000000,
+                        0x99000000, 0xB3000000, 0xCC000000, 0xCC000000, 0xB3000000, 0x99000000,
+                        0x80000000, 0x66000000, 0x4D000000, 0x33000000, 0x1A000000, 0x00000000});
         scrim.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{gdH, gdV}));
         FrameLayout.LayoutParams slp2 = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, dp(72));
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(38));
         slp2.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        // v101: 遮罩上移至文字底部（文字 bottomMargin=dp(24)）——纵向渐变从文字处开始，
-        // 文字区域保持深色，向上渐隐至透明，保证文字看得清
-        // v102: 遮罩中心对齐文字中间（文字中心在底部上 dp(38)，遮罩高 dp(72) 中心在底部上 dp(36)），
-        // 底部取 dp(2) 使中心落在文字中间，渐变上下对称
-        slp2.bottomMargin = dp(2);
+        // 文字中心在底部上 dp(38)，遮罩高 dp(38) 中心在底部上 dp(19)，底部取 dp(19) 使中心落在文字中间
+        slp2.bottomMargin = dp(19);
         box.addView(scrim, slp2);
 
         TextView tv = new TextView(this);

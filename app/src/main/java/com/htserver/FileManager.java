@@ -413,10 +413,16 @@ public final class FileManager {
         }
         // root：静默安装（先搬进 /data/local/tmp 再装，绕开 fuse 的 SELinux 读限制）
         String tmp = "/data/local/tmp/htinst_" + System.currentTimeMillis() + ".apk";
+        // v103: 装自己包必须先停服务，否则 pm install 拒绝或装完服务已死。
+        // 检测到上传的是自身包时先 force-stop，装完自动重启。
+        boolean isSelf = "com.htserver".equals(ctx.getPackageName());
+        String preStop = isSelf ? "am force-stop com.htserver; " : "";
+        String postBoot = isSelf ? "; sleep 2; am start-foreground-service -n com.htserver/.HtService" : "";
         String out = Shell.exec(
-                "cp " + shQuote(path) + " " + shQuote(tmp) + " 2>&1"
+                preStop
+                + "cp " + shQuote(path) + " " + shQuote(tmp) + " 2>&1"
                         + " && pm install -r -t " + shQuote(tmp) + " 2>&1"
-                        + "; rm -f " + shQuote(tmp),
+                        + "; rm -f " + shQuote(tmp) + postBoot,
                 180000);
         String low = out == null ? "" : out.toLowerCase(java.util.Locale.US);
         boolean ok = low.contains("success")
