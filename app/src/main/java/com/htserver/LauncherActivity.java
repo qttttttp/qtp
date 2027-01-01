@@ -326,7 +326,8 @@ public class LauncherActivity extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(28), dp(30), dp(28), dp(56));
+        // v117: 底部留白从 56dp 收到 14dp，让大图标真正贴容器底部（光晕仍可外扩 20dp）
+        content.setPadding(dp(28), dp(30), dp(28), dp(14));
         content.setClipChildren(false);
         content.setClipToPadding(false);
 
@@ -777,8 +778,8 @@ public class LauncherActivity extends Activity {
             int sh0 = (scroll != null && scroll.getHeight() > 0)
                     ? scroll.getHeight() : getResources().getDisplayMetrics().heightPixels;
             int hh = (headerView != null && headerView.getHeight() > 0) ? headerView.getHeight() : dp(190);
-            // v113: 主页固定不滚动 —— 图标行顶部必须落在日期下方（额外留 8dp 安全间距）
-            availH = Math.max(dp(140), sh0 - hh - dp(56) - dp(30) - dp(8));
+            // v113/v117: 主页固定不滚动 —— 图标行顶部必须落在日期下方（额外留 8dp 安全间距）
+            availH = Math.max(dp(140), sh0 - hh - dp(14) - dp(30) - dp(8));
         } catch (Throwable ignored) {}
         grid.removeAllViews();
         tileBtns.clear();
@@ -2393,20 +2394,25 @@ public class LauncherActivity extends Activity {
     /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
     void ensurePosters() { ensurePosters(false); }
 
-    /** v80/v116: 海报只在首次启动（没有缓存）时拉一次；
-     *  网络「已连接」不等于外网已通（开机 DHCP/DNS 未就绪），必须真实探测通过才开跑。 */
+    /** v80/v117: 海报只在首次启动（没有缓存）时拉一次；
+     *  主线程只做连接态快检，真实外网探测放在后台线程，避免 NetworkOnMainThreadException。 */
     void ensurePosters(final boolean force) {
         if (posterLoading) return;
         if (!force && posterFiles.size() >= Math.max(tiles.size(), 3)) return;
-        // v116: 连 force 模式也先探测外网，避免升级清缓存后开机瞬间白跑一次
-        if (!isNetActuallyReady()) {
-            L.i("海报: 外网未就绪，等待网络后自动下载");
+        if (!isNetworkReady()) {
+            L.i("海报: 网络未连接，等待网络后自动下载");
             waitNetworkThenPosters();
             return;
         }
         posterLoading = true;
         posterThread = new Thread(new Runnable() { public void run() {
             try {
+                // v117: 后台线程做真实外网探测（连接态已通不代表 DHCP/DNS/外网已通）
+                if (!isNetActuallyReady()) {
+                    L.i("海报: 外网探测未通过，等待网络后自动下载");
+                    waitNetworkThenPosters();
+                    return;
+                }
                 // v74: 需要几张图由当前桌面大图标数量决定
                 final int need = Math.max(tiles.size(), 3);
                 // v115: API<=19 走 B 站 HTTP 明文源，高版本继续豆瓣
@@ -2513,8 +2519,9 @@ public class LauncherActivity extends Activity {
             } catch (Throwable t) {
                 L.e("海报下载异常: " + t);
                 waitNetworkThenPosters();
+            } finally {
+                posterLoading = false;
             }
-            posterLoading = false;
         } });
         posterThread.start();
     }
@@ -2530,43 +2537,37 @@ public class LauncherActivity extends Activity {
         } catch (Throwable t) { return false; }
     }
 
-    /** v116: 真实外网可达探测 —— 链路「已连接」不代表 DHCP/DNS/外网已通（盒子开机常见）。
-     *  只发 GET 取响应头后立刻断开，不读 body；不依赖 TLS，避免 4.4 握手失败误判。 */
+    /** v117: 真实外网可达探测 —— 仅在 posterThread 后台线程调用（主线程调用会抛
+     *  NetworkOnMainThreadException）。复用实际下载链路，最多取 4096 字节即断开。 */
     boolean isNetActuallyReady() {
         if (!isNetworkReady()) return false;
-        String probe = (android.os.Build.VERSION.SDK_INT <= 19)
+        final boolean kitkat = android.os.Build.VERSION.SDK_INT <= 19;
+        String probe = kitkat
                 ? "http://api.bilibili.com/x/web-interface/ranking/v2?rid=23&type=all"
                 : "http://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=1&page_start=0";
         try {
-            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(probe).openConnection();
-            c.setConnectTimeout(5000);
-            c.setReadTimeout(5000);
-            c.setInstanceFollowRedirects(false);
-            c.setRequestProperty("User-Agent", "Mozilla/5.0");
-            int code = c.getResponseCode();
-            try { c.disconnect(); } catch (Throwable ignored) {}
-            return code / 100 == 2 || code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+            byte[] b = httpGetBytes(probe,
+                    kitkat ? "http://www.bilibili.com/" : "https://movie.douban.com/",
+                    4096, !kitkat);
+            return b != null && b.length > 0;
         } catch (Throwable t) { return false; }
     }
 
-    /** v80/v116: 无网络时挂起监听，外网真实可达后自动触发海报下载（只尝试一次成功即止）。 */
+    /** v80/v117: 无网络时挂起监听，主线程只查连接态；真实探测交给 posterThread。 */
     void waitNetworkThenPosters() {
         if (netWaitRunning) return;
         netWaitRunning = true;
         final android.os.Handler h = ui;
         final Runnable[] tick = new Runnable[1];
-        final int[] count = new int[1];
         tick[0] = new Runnable() { public void run() {
             if (posterLoading) { if (h != null) h.postDelayed(tick[0], 5000L); return; }
             if (posterFiles.size() >= Math.max(tiles.size(), 3)) { netWaitRunning = false; return; }
-            if (isNetActuallyReady()) {
+            if (isNetworkReady()) {
                 netWaitRunning = false;
                 ensurePosters(true);
                 return;
             }
-            count[0]++;
-            // 开机阶段 5 秒一次，超过 1 分钟仍未通则拉长到 20 秒，省电
-            if (h != null) h.postDelayed(tick[0], count[0] > 12 ? 20000L : 5000L);
+            if (h != null) h.postDelayed(tick[0], 5000L);
         } };
         if (h != null) h.postDelayed(tick[0], 3000L);
         else netWaitRunning = false;
