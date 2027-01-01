@@ -581,15 +581,15 @@ public class MainActivity extends Activity {
             if (resultCode == RESULT_OK) {
                 // 授权成功 ≠ 一定能取到帧：安卓 9 没有无障碍截屏、screencap 又要 root，
                 // MediaProjection 是唯一通道，必须真截一张才知道能不能用。
-                toast("截屏授权成功，正在验证…");
+                // v100: 去掉截屏验证过程的提示（预热验证仍执行，仅不再弹 toast）
                 final Context app = getApplicationContext();
                 new Thread(new Runnable() {
                     public void run() {
                         final String msg = CaptureManager.warmUp(app);
                         runOnUiThread(new Runnable() {
                             public void run() {
+                                // v100: 去掉截屏可用提示，仅刷新状态
                                 refresh();
-                                Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
                             }
                         });
                     }

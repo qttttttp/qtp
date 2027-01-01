@@ -137,7 +137,7 @@ public class LauncherActivity extends Activity {
         enterImmersive();
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
         tileH = Math.round(dp(64) / TILE_ASPECT) + dp(TILE_PAD_DP) * 2; // v80: 由 renderTiles 按宽度换算
-        tileGap = dp(14);
+        tileGap = dp(22); // v99: 增大图标间距
         try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) {}
         try {
             android.content.IntentFilter f = new android.content.IntentFilter("com.htserver.WALLPAPER_CHANGED");
@@ -883,13 +883,22 @@ public class LauncherActivity extends Activity {
 
         // v68: 名称区底部遮罩 —— 中间深、向左右两边渐隐的半透明渐变，保证文字可读
         View scrim = new View(this);
-        GradientDrawable gd = new GradientDrawable(
+        // v99b: 遮罩同时保留左右渐隐 + 底部向上渐隐，用 LayerDrawable 叠加两个方向的渐变
+        GradientDrawable gdH = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0x00000000, 0x99000000, 0xCC000000, 0x99000000, 0x00000000});
-        scrim.setBackgroundDrawable(gd);
+        GradientDrawable gdV = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x00000000, 0xCC000000, 0x00000000}); // v102: 中心最深，上下渐隐
+        scrim.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{gdH, gdV}));
         FrameLayout.LayoutParams slp2 = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, dp(46));
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(72));
         slp2.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        // v101: 遮罩上移至文字底部（文字 bottomMargin=dp(24)）——纵向渐变从文字处开始，
+        // 文字区域保持深色，向上渐隐至透明，保证文字看得清
+        // v102: 遮罩中心对齐文字中间（文字中心在底部上 dp(38)，遮罩高 dp(72) 中心在底部上 dp(36)），
+        // 底部取 dp(2) 使中心落在文字中间，渐变上下对称
+        slp2.bottomMargin = dp(2);
         box.addView(scrim, slp2);
 
         TextView tv = new TextView(this);
