@@ -898,7 +898,7 @@ public class LauncherActivity extends Activity {
                 float edge = 1.5f * getResources().getDisplayMetrics().density;
                 float top = Math.min(edge, h / 2f);
                 float bottom = Math.max(h - edge, h / 2f);
-                float[] colors = {0x00000000, 0xCC000000, 0xCC000000, 0x00000000};
+                int[] colors = {0x00000000, 0xCC000000, 0xCC000000, 0x00000000};
                 float[] positions = {0f, top / h, bottom / h, 1f};
                 android.graphics.LinearGradient lg = new android.graphics.LinearGradient(
                         0, 0, 0, h, colors, positions, android.graphics.Shader.TileMode.CLAMP);
@@ -908,8 +908,8 @@ public class LauncherActivity extends Activity {
             }
             @Override public void setAlpha(int a) {}
             @Override public void setColorFilter(android.graphics.ColorFilter f) {}
-            @Override public android.graphics.drawable.Drawable.ConstantSize getOpacity() {
-                return android.graphics.drawable.Drawable.ConstantSize.TRANSLUCENT;
+            @Override public android.graphics.drawable.Drawable.Opacity getOpacity() {
+                return android.graphics.drawable.Drawable.Opacity.TRANSLUCENT;
             }
         };
         scrim.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(
