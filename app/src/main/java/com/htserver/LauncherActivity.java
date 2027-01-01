@@ -2350,17 +2350,8 @@ public class LauncherActivity extends Activity {
         tiles.clear();
         String raw = sp.getString("tiles", "");
         if (raw == null || raw.length() == 0) {
-            Tile a = new Tile();
-            a.name = "点播";
-            a.pkg = "com.fongmi.android.tv";
-            a.act = "com.fongmi.android.tv.ui.activity.HomeActivity";
-            Tile b = new Tile();
-            b.name = "直播";
-            b.pkg = "com.fongmi.android.tv";
-            b.act = "com.fongmi.android.tv.ui.activity.LiveActivity";
-            tiles.add(a);
-            tiles.add(b);
-            saveTiles();
+            // v123: 桌面主页大图标不再预设 —— 首次安装为空（只显示「＋」由用户自行添加），清空后也不会再回填
+            if (sp.getInt("tiles_no_preset", 0) == 0) sp.edit().putInt("tiles_no_preset", 1).commit();
             return;
         }
         String[] recs = raw.split("\n");
@@ -2377,6 +2368,29 @@ public class LauncherActivity extends Activity {
             t.bg = f.length > 4 ? f[4] : "";
             if (t.pkg.length() > 0) tiles.add(t);
         }
+        // v123: 升级场景 —— 老版本首次启动会自动把「点播 / 直播」两项写进 tiles。
+        // 若检测到存的就是这两项原样预设（名称/包名/Activity 完全一致，且没设自动运行和自定义背景），清空一次；
+        // 只迁移这一次（tiles_no_preset 标记），之后用户自己怎么加/删都按用户的结果保存。
+        if (sp.getInt("tiles_no_preset", 0) == 0) {
+            sp.edit().putInt("tiles_no_preset", 1).commit();
+            if (isLegacyPreset(tiles)) {
+                tiles.clear();
+                saveTiles();
+            }
+        }
+    }
+
+    /** v123: 是否是老版本 loadTiles 自动写入的默认预设（点播 HomeActivity + 直播 LiveActivity，均指向 com.fongmi.android.tv）。 */
+    boolean isLegacyPreset(List<Tile> list) {
+        if (list == null || list.size() != 2) return false;
+        Tile a = list.get(0), b = list.get(1);
+        return "点播".equals(a.name) && "直播".equals(b.name)
+                && "com.fongmi.android.tv".equals(a.pkg) && "com.fongmi.android.tv".equals(b.pkg)
+                && "com.fongmi.android.tv.ui.activity.HomeActivity".equals(a.act)
+                && "com.fongmi.android.tv.ui.activity.LiveActivity".equals(b.act)
+                && !a.autorun && !b.autorun
+                && (a.bg == null || a.bg.length() == 0)
+                && (b.bg == null || b.bg.length() == 0);
     }
 
     void saveTiles() {
