@@ -908,8 +908,8 @@ public class LauncherActivity extends Activity {
             }
             @Override public void setAlpha(int a) {}
             @Override public void setColorFilter(android.graphics.ColorFilter f) {}
-            @Override public android.graphics.drawable.Drawable.Opacity getOpacity() {
-                return android.graphics.drawable.Drawable.Opacity.TRANSLUCENT;
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
             }
         };
         scrim.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(
