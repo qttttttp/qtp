@@ -881,24 +881,44 @@ public class LauncherActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
-        // v105: 名称区底部遮罩 —— 高度只覆盖文字下方5dp到上方5dp（总高dp38，居中对齐文字中心），
-        // 渐变用多段平滑色阶，消除规则边界，保证文字可读
+        // v106: 名称区底部遮罩 —— 高度再减2dp（文字上下各3dp，总高dp34），渐变幅度增大，
+        // 距离边界1.5dp完全透明；纵向用Canvas精确绘制，横向用多段色阶，消除规则边界
         View scrim = new View(this);
-        GradientDrawable gdH = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
+        // 横向渐变：中间深，向左右平滑渐隐
+        final android.graphics.drawable.GradientDrawable gdH = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0x00000000, 0x2A000000, 0x55000000, 0x80000000, 0xAA000000,
                         0xCC000000, 0xCC000000, 0xAA000000, 0x80000000, 0x55000000, 0x2A000000, 0x00000000});
-        GradientDrawable gdV = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, 0x1A000000, 0x33000000, 0x4D000000, 0x66000000, 0x80000000,
-                        0x99000000, 0xB3000000, 0xCC000000, 0xCC000000, 0xB3000000, 0x99000000,
-                        0x80000000, 0x66000000, 0x4D000000, 0x33000000, 0x1A000000, 0x00000000});
-        scrim.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{gdH, gdV}));
+        // 纵向渐变：Canvas绘制，顶部1.5dp内透明->深色，中间保持深色，底部1.5dp内深色->透明
+        android.graphics.drawable.Drawable gdV = new android.graphics.drawable.Drawable() {
+            @Override public void draw(android.graphics.Canvas c) {
+                android.graphics.Rect b = getBounds();
+                int w = b.width(), h = b.height();
+                if (w <= 0 || h <= 0) return;
+                float edge = 1.5f * getResources().getDisplayMetrics().density;
+                float top = Math.min(edge, h / 2f);
+                float bottom = Math.max(h - edge, h / 2f);
+                float[] colors = {0x00000000, 0xCC000000, 0xCC000000, 0x00000000};
+                float[] positions = {0f, top / h, bottom / h, 1f};
+                android.graphics.LinearGradient lg = new android.graphics.LinearGradient(
+                        0, 0, 0, h, colors, positions, android.graphics.Shader.TileMode.CLAMP);
+                android.graphics.Paint paint = new android.graphics.Paint();
+                paint.setShader(lg);
+                c.drawRect(b, paint);
+            }
+            @Override public void setAlpha(int a) {}
+            @Override public void setColorFilter(android.graphics.ColorFilter f) {}
+            @Override public android.graphics.drawable.Drawable.ConstantSize getOpacity() {
+                return android.graphics.drawable.Drawable.ConstantSize.TRANSLUCENT;
+            }
+        };
+        scrim.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{gdH, gdV}));
         FrameLayout.LayoutParams slp2 = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, dp(38));
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(34));
         slp2.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        // 文字中心在底部上 dp(38)，遮罩高 dp(38) 中心在底部上 dp(19)，底部取 dp(19) 使中心落在文字中间
-        slp2.bottomMargin = dp(19);
+        // 文字中心在底部上 dp(38)，遮罩高 dp(34) 中心在底部上 dp(17)，底部取 dp(21) 使中心落在文字中间
+        slp2.bottomMargin = dp(21);
         box.addView(scrim, slp2);
 
         TextView tv = new TextView(this);
