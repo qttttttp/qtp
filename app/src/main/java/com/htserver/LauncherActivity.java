@@ -152,7 +152,7 @@ public class LauncherActivity extends Activity {
         enterImmersive();
         sp = getSharedPreferences("ht_launcher", MODE_PRIVATE);
         tileH = Math.round(dp(64) / TILE_ASPECT) + dp(TILE_PAD_DP) * 2; // v80: 由 renderTiles 按宽度换算
-        tileGap = dp(22); // v99: 增大图标间距
+        tileGap = dp(19); // v99/v120: 图标间距 19dp
         try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) {}
         try {
             android.content.IntentFilter f = new android.content.IntentFilter("com.htserver.WALLPAPER_CHANGED");
@@ -326,8 +326,8 @@ public class LauncherActivity extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        // v117: 底部留白从 56dp 收到 14dp，让大图标真正贴容器底部（光晕仍可外扩 20dp）
-        content.setPadding(dp(28), dp(30), dp(28), dp(14));
+        // v117/v120: 底部留白从 56dp 收到 10dp，左右从 28dp 收到 14dp，让大图标更大且贴容器底部
+        content.setPadding(dp(14), dp(24), dp(14), dp(10));
         content.setClipChildren(false);
         content.setClipToPadding(false);
 
@@ -778,8 +778,9 @@ public class LauncherActivity extends Activity {
             int sh0 = (scroll != null && scroll.getHeight() > 0)
                     ? scroll.getHeight() : getResources().getDisplayMetrics().heightPixels;
             int hh = (headerView != null && headerView.getHeight() > 0) ? headerView.getHeight() : dp(190);
-            // v113/v117: 主页固定不滚动 —— 图标行顶部必须落在日期下方（额外留 8dp 安全间距）
-            availH = Math.max(dp(140), sh0 - hh - dp(14) - dp(30) - dp(8));
+            // v113/v117/v120: 主页固定不滚动 —— 图标行顶部必须落在日期下方（额外留 8dp 安全间距）
+            // 与 content.setPadding(14,24,14,10) 同步：grid 可用高 = sh0 - 24dp - 10dp - header
+            availH = Math.max(dp(140), sh0 - hh - dp(10) - dp(24) - dp(8));
         } catch (Throwable ignored) {}
         grid.removeAllViews();
         tileBtns.clear();
@@ -808,21 +809,24 @@ public class LauncherActivity extends Activity {
         if (n == 0) return;
         int avail = getResources().getDisplayMetrics().widthPixels;
         try { if (root != null && root.getWidth() > 0) avail = root.getWidth(); } catch (Throwable ignored) {}
-        avail -= dp(28) * 2;
+        avail -= dp(14) * 2;
         final int maxCols = 5;
         int showCols = Math.min(n, maxCols);
         if (showCols < 1) showCols = 1;
         cols = showCols;
         int gap = tileGap;
-        // v57: 宽度固定按 5 列铺满（不满 5 个时每格仍为 5 列宽度）
-        int cellW = (avail - gap * (maxCols - 1)) / maxCols;
-        if (cellW < dp(64)) cellW = dp(64);
+        // v57/v120: 宽度固定按 5 列铺满（不满 5 个时每格仍为 5 列宽度）；
+        // 去掉原先 cellW<64dp 强行抬到 64dp 的钳制（窄屏下会撑出屏幕），改为不超过可用宽度的下限
+        int maxFit = (avail - gap * (maxCols - 1)) / maxCols;
+        if (maxFit < dp(40)) maxFit = dp(40);
+        int cellW = maxFit;
         // v80: 固定宽高比 3:4 —— 宽度算完后高度按比例确定，并补偿两侧光晕边距
         tileH = Math.round(cellW / TILE_ASPECT) + dp(TILE_PAD_DP) * 2;
         // v113: 图标行高于日期下方可用空间时等比缩小，避免 Gravity.BOTTOM 把整行顶出上边遮住日期
         if (availH > 0 && tileH > availH) {
             tileH = availH;
-            cellW = Math.max(dp(64), Math.round((tileH - dp(TILE_PAD_DP) * 2) * TILE_ASPECT));
+            cellW = Math.min(maxFit, Math.max(dp(40),
+                    Math.round((tileH - dp(TILE_PAD_DP) * 2) * TILE_ASPECT)));
         }
 
         LinearLayout row = new LinearLayout(this);

@@ -1456,44 +1456,52 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    /** v114: 华为默认桌面引导 —— 一键停用华为桌面并绑定本应用，或复制 ADB 命令。 */
+    /** v120: 华为默认桌面引导 —— EMUI 9 的 pm/cmd 均被 PMS 白名单拒绝，改用无障碍桌面接管。 */
     private void showHuaweiHomeDialog() {
         final String hwPkg = findHuaweiLauncherPkg();
         final String pkg = hwPkg == null ? "com.huawei.android.launcher" : hwPkg;
-        final String shellCmd = "pm disable-user " + pkg
-                + "; cmd package set-home-activity com.htserver/.LauncherActivity";
         final String adbCmd = "adb shell pm disable-user " + pkg + "\n"
                 + "adb shell cmd package set-home-activity com.htserver/.LauncherActivity";
-        final String msg = "华为 EMUI 9 起禁止将第三方桌面设为默认桌面，"
-                + "系统「默认应用 → 桌面」列表里不会出现本应用（Nova 等第三方桌面同样如此）。\n\n"
-                + "需先停用华为桌面（可随时用 adb shell pm enable " + pkg + " 恢复），"
-                + "再把本应用绑定为默认主屏幕。\n\n"
-                + "电脑 ADB 命令：\n" + adbCmd;
+        final boolean takeover = HtAccessibility.isTakeoverEnabled(this);
+        final String msg = "华为 EMUI 9 起从系统 PackageManagerService 封锁第三方默认桌面：\n"
+                + "• pm disable-user " + pkg + " → Error: not allowed to disable this package\n"
+                + "• cmd package set-home-activity → not allowed to be home on user 0\n"
+                + "即使有 root 也会被系统白名单拦下，Nova / Neo Launcher 等同样如此，并非本应用配置问题。\n\n"
+                + "推荐开启「桌面接管」：已授权的无障碍服务在按 Home 键、开机或清理后台回到华为桌面时，"
+                + "自动把 ht 桌面拉回前台；不改系统文件、可随时关闭。\n\n"
+                + "（下方 ADB 命令仅供非封锁机型或排查，本机 EMUI 9 大概率同样被拒）";
         new AlertDialog.Builder(this)
                 .setTitle("华为桌面限制")
                 .setMessage(msg)
-                .setPositiveButton("一键设为默认", new android.content.DialogInterface.OnClickListener() {
+                .setPositiveButton(takeover ? "桌面接管已开启" : "启用桌面接管（推荐）",
+                        new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) {
-                        if (!Shell.hasRoot() && !Shell.useAdb()) {
-                            toast("无 root / 本地 ADB，已复制命令请在电脑执行");
-                            copyText(adbCmd);
+                        if (HtAccessibility.isTakeoverEnabled(MainActivity.this)) {
+                            toast("桌面接管已在运行，按 Home 键即可验证");
                             return;
                         }
-                        toast("正在设置，请稍候…");
-                        new Thread(new Runnable() { public void run() {
-                            final String out = Shell.exec(shellCmd, 10000);
-                            runOnUiThread(new Runnable() { public void run() {
-                                if (out != null && (out.contains("Error") || out.contains("Exception") || out.contains("失败"))) {
-                                    toast("设置未成功：" + out.trim());
-                                } else {
-                                    toast("已停用华为桌面并绑定 ht 桌面，请按 Home 键验证");
-                                }
-                            }});
-                        }}).start();
+                        HtAccessibility.setTakeoverEnabled(MainActivity.this, true);
+                        if (!HtAccessibility.isReady()) {
+                            toast("已开启接管开关，请先在系统设置中授权无障碍服务");
+                            try {
+                                startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            } catch (Throwable ignored) {}
+                        } else {
+                            HtAccessibility.bringLauncherFront(MainActivity.this);
+                            toast("已启用桌面接管，按 Home 键会自动回到 ht 桌面");
+                        }
                     }
                 })
-                .setNeutralButton("复制 ADB 命令", new android.content.DialogInterface.OnClickListener() {
-                    public void onClick(android.content.DialogInterface d, int which) { copyText(adbCmd); }
+                .setNeutralButton(takeover ? "关闭桌面接管" : "复制 ADB 命令",
+                        new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        if (takeover) {
+                            HtAccessibility.setTakeoverEnabled(MainActivity.this, false);
+                            toast("已关闭桌面接管");
+                        } else {
+                            copyText(adbCmd);
+                        }
+                    }
                 })
                 .setNegativeButton("打开系统设置", new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) { openHomeSettingsRaw(); }

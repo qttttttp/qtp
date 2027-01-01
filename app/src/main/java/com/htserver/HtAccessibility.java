@@ -43,6 +43,16 @@ public class HtAccessibility extends AccessibilityService {
                 L.w("无障碍顺带拉起 HtService 失败: " + t);
             }
         }
+        // v120: 开机后无障碍服务被系统绑定时，若已开启桌面接管，直接把 ht 桌面拉到前台
+        if (isTakeoverEnabled(this)) {
+            try {
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (isTakeoverEnabled(HtAccessibility.this)) bringLauncherFront(HtAccessibility.this);
+                    }
+                }, 1500L);
+            } catch (Throwable ignored) {}
+        }
     }
 
     @Override
@@ -55,10 +65,73 @@ public class HtAccessibility extends AccessibilityService {
                 if (p != null && p.length() > 0) {
                     fgPkg = p.toString();
                     fgTime = System.currentTimeMillis();
+                    maybeTakeoverHome(fgPkg);
                 }
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    //------------------------------------------------------------------
+    // v120: 华为 EMUI 9 桌面接管（系统封锁第三方默认桌面时的替代方案）
+    //------------------------------------------------------------------
+    private static final String HOME_PREFS = "ht_launcher";
+    private static final String KEY_TAKEOVER = "takeover_home";
+    private static volatile long lastTakeoverMs = 0;
+    private static volatile long suppressTakeoverUntil = 0;
+
+    /** 桌面接管开关：EMUI 9 上 pm/cmd 均被 PMS 白名单拒绝，改由无障碍把 ht 桌面拉回前台。 */
+    public static boolean isTakeoverEnabled(Context ctx) {
+        try {
+            return ctx.getSharedPreferences(HOME_PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_TAKEOVER, false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static void setTakeoverEnabled(Context ctx, boolean on) {
+        try {
+            ctx.getSharedPreferences(HOME_PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY_TAKEOVER, on).commit();
+        } catch (Throwable ignored) {}
+        if (on) {
+            lastTakeoverMs = 0;
+            suppressTakeoverUntil = 0;
+        }
+    }
+
+    /** 主动按 HOME 回系统桌面时短暂抑制接管（例如「关闭前台应用」流程）。 */
+    public static void suppressTakeover(long ms) {
+        suppressTakeoverUntil = System.currentTimeMillis() + ms;
+    }
+
+    /** 把 ht 桌面拉到前台（singleTask 复用已有实例，不会叠多个桌面）。 */
+    public static void bringLauncherFront(Context ctx) {
+        try {
+            Intent it = new Intent(Intent.ACTION_MAIN);
+            it.addCategory(Intent.CATEGORY_HOME);
+            it.setComponent(new ComponentName(ctx, LauncherActivity.class));
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            ctx.startActivity(it);
+            lastTakeoverMs = System.currentTimeMillis();
+        } catch (Throwable t) {
+            L.w("拉起 ht 桌面失败: " + t);
+        }
+    }
+
+    /** 检测到系统桌面切到前台时自动拉回 ht 桌面；只接管桌面类包，节流 1.2s 防抖。 */
+    private void maybeTakeoverHome(String pkg) {
+        if (!isTakeoverEnabled(this) || pkg == null || pkg.length() == 0) return;
+        if (getPackageName().equals(pkg)) return;
+        String low = pkg.toLowerCase(java.util.Locale.US);
+        if (!(low.contains("launcher") || low.contains("desktop") || low.contains("home"))) return;
+        long now = System.currentTimeMillis();
+        if (now < suppressTakeoverUntil || now - lastTakeoverMs < 1200L) return;
+        lastTakeoverMs = now; // 先占位防止事件重入
+        L.i("桌面接管: 检测到 " + pkg + " 到前台，拉起 ht 桌面");
+        bringLauncherFront(this);
     }
 
     /**
@@ -572,6 +645,7 @@ public class HtAccessibility extends AccessibilityService {
     public static boolean goHome() {
         if (instance == null) return false;
         try {
+            suppressTakeover(1500L); // v120: 主动按 HOME 时别被桌面接管抢回
             boolean ok = instance.performGlobalAction(GLOBAL_ACTION_HOME);
             L.i("已按 HOME 回桌面: " + ok);
             return ok;

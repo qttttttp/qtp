@@ -41,33 +41,43 @@ public final class ImageServer extends TinyHttpServer {
             }
             byte[] img = dispatcher.screenshotBytes(q);
             if (img == null || img.length < 64) return Response.text(500, "screenshot failed");
+            // v119: 回传降采样前的原始截图尺寸（X-Screen-W/H），客户端据此把图上的点
+            // 换算回电视端 input tap 坐标；v32 加 max=1280 后客户端误把降采样图坐标
+            // 直接当物理坐标发，导致点击位置整体偏移（1920 屏差 1.5 倍、4K 差 3 倍）。
+            int rawW = 0, rawH = 0;
+            android.graphics.Bitmap bmp = null;
+            try {
+                bmp = android.graphics.BitmapFactory.decodeByteArray(img, 0, img.length);
+                if (bmp != null) { rawW = bmp.getWidth(); rawH = bmp.getHeight(); }
+            } catch (Throwable ignored) {}
             // v104: 支持 max 参数降采样，取点图不需要全尺寸，缩小后传输快很多
             int max = 0;
             String ms = params.get("max");
             if (ms != null) { try { max = Integer.parseInt(ms.trim()); } catch (Exception ignored) {} }
-            if (max > 0) {
+            if (max > 0 && bmp != null && bmp.getWidth() > max) {
                 try {
-                    android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(img, 0, img.length);
-                    if (bmp != null) {
-                        if (bmp.getWidth() > max) {
-                            float scale = max / (float) bmp.getWidth();
-                            int nw = max;
-                            int nh = Math.max(1, Math.round(bmp.getHeight() * scale));
-                            android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(bmp, nw, nh, true);
-                            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                            scaled.compress(q > 0 ? android.graphics.Bitmap.CompressFormat.JPEG : android.graphics.Bitmap.CompressFormat.PNG, q > 0 ? q : 100, bos);
-                            scaled.recycle();
-                            if (bos.size() > 64) img = bos.toByteArray();
-                        }
-                        bmp.recycle();
-                    }
+                    float scale = max / (float) bmp.getWidth();
+                    int nw = max;
+                    int nh = Math.max(1, Math.round(bmp.getHeight() * scale));
+                    android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(bmp, nw, nh, true);
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    scaled.compress(q > 0 ? android.graphics.Bitmap.CompressFormat.JPEG : android.graphics.Bitmap.CompressFormat.PNG, q > 0 ? q : 100, bos);
+                    scaled.recycle();
+                    if (bos.size() > 64) img = bos.toByteArray();
                 } catch (Throwable ignored) {
                 }
+            }
+            if (bmp != null) bmp.recycle();
+            if (rawW <= 0 || rawH <= 0) {
+                int[] scr = dispatcher.rawScreenSize();
+                rawW = scr[0]; rawH = scr[1];
             }
             // 按实际字节判定类型：截图单飞后，预览请求可能拿到上一帧（PNG/JPEG 不确定），
             // 写死 content-type 会让客户端按错格式解码。
             boolean isPng = img.length > 2 && img[0] == (byte) 0x89 && img[1] == 0x50;
-            return Response.raw(200, isPng ? "image/png" : "image/jpeg", img);
+            return Response.raw(200, isPng ? "image/png" : "image/jpeg", img)
+                    .withHeader("X-Screen-W", String.valueOf(rawW))
+                    .withHeader("X-Screen-H", String.valueOf(rawH));
         }
         if (!"GET".equalsIgnoreCase(method)) return Response.text(405, "GET only");
         if (!path.startsWith(PREFIX)) return Response.text(404, "Not found");

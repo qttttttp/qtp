@@ -272,6 +272,11 @@ public abstract class TinyHttpServer {
         head.append("HTTP/1.1 ").append(r.status).append(' ').append(reason).append("\r\n");
         head.append("Content-Type: ").append(r.contentType).append("\r\n");
         head.append("Content-Length: ").append(r.data.length).append("\r\n");
+        if (r.headers != null) {
+            for (Map.Entry<String, String> e : r.headers.entrySet()) {
+                head.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+            }
+        }
         head.append("Connection: close\r\n\r\n");
         os.write(head.toString().getBytes("UTF-8"));
         os.write(r.data);
@@ -282,11 +287,25 @@ public abstract class TinyHttpServer {
         public final int status;
         public final String contentType;
         public final byte[] data;
+        /** v119: 附加响应头（如 /shot 回传原始截图尺寸 X-Screen-W/H）。 */
+        public final Map<String, String> headers;
 
         private Response(int status, String contentType, byte[] data) {
+            this(status, contentType, data, null);
+        }
+
+        private Response(int status, String contentType, byte[] data, Map<String, String> headers) {
             this.status = status;
             this.contentType = contentType;
             this.data = data;
+            this.headers = headers;
+        }
+
+        public Response withHeader(String name, String value) {
+            Map<String, String> h = headers == null
+                    ? new HashMap<String, String>() : new HashMap<String, String>(headers);
+            h.put(name, value);
+            return new Response(status, contentType, data, h);
         }
 
         public static Response text(int status, String s) {

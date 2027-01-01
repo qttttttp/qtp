@@ -71,6 +71,12 @@ public final class CommandDispatcher {
         return fileManager;
     }
 
+    /** v119: 电视端真实显示尺寸（与 input tap / 无障碍手势同一坐标系）。 */
+    public int[] rawScreenSize() {
+        android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        return new int[]{dm.widthPixels, dm.heightPixels};
+    }
+
     /** 是否使用 root 引擎（按模式 + 当前能力）。 */
     private boolean useRoot() {
         int mode = Prefs.mode(ctx);
@@ -117,6 +123,10 @@ public final class CommandDispatcher {
             if ("输入".equals(name)) return doInput(arg);
             if ("设输入".equals(name)) return doSetInput(arg);
             if ("截屏".equals(name)) return doScreenshot(arg);
+            if ("屏幕尺寸".equals(name)) {
+                int[] s = rawScreenSize();
+                return "OK " + s[0] + " " + s[1];
+            }
             if ("获取应用".equals(name)) return doListApps(arg);
             if ("应用开".equals(name)) return doOpenApp(arg);
             if ("应用关".equals(name)) return doCloseApp(arg);
