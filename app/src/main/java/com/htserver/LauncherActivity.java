@@ -888,25 +888,45 @@ public class LauncherActivity extends Activity {
                 android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0x00000000, 0x14000000, 0x2A000000, 0x40000000, 0x5A000000,
                         0x66000000, 0x66000000, 0x5A000000, 0x40000000, 0x2A000000, 0x14000000, 0x00000000});
-        // 纵向渐变：Canvas绘制，边界1.5dp完全透明，过渡带渐深，中间低透明度隐约可见
+        // v111: 纵向渐变 —— 上下边界完全透明带不再统一 1.5dp，
+        // 沿横向从中间 0.5dp 平滑过渡到左右两边 1.5dp，过渡带随之收窄/加宽
+        final float edgeMidDp = 0.5f;         // 横向中间处边界完全透明宽度
+        final float edgeSideDp = 1.5f;        // 横向两侧边界完全透明宽度
+        final int coreAlpha = 0x66;           // 中间不透明度
         android.graphics.drawable.Drawable gdV = new android.graphics.drawable.Drawable() {
+            android.graphics.Bitmap cache;
+            int cw, ch;
             @Override public void draw(android.graphics.Canvas c) {
                 android.graphics.Rect b = getBounds();
                 int w = b.width(), h = b.height();
                 if (w <= 0 || h <= 0) return;
-                float d = getResources().getDisplayMetrics().density;
-                float edge = 1.5f * d;        // 边界1.5dp完全透明
-                float top0 = edge;
-                float top1 = h / 3f;
-                float bot1 = h * 2f / 3f;
-                float bot0 = h - edge;
-                int[] colors = {0x00000000, 0x00000000, 0x66000000, 0x66000000, 0x00000000, 0x00000000};
-                float[] positions = {0f, top0 / h, top1 / h, bot1 / h, bot0 / h, 1f};
-                android.graphics.LinearGradient lg = new android.graphics.LinearGradient(
-                        0, 0, 0, h, colors, positions, android.graphics.Shader.TileMode.CLAMP);
-                android.graphics.Paint paint = new android.graphics.Paint();
-                paint.setShader(lg);
-                c.drawRect(b, paint);
+                if (cache == null || cw != w || ch != h) {
+                    cw = w; ch = h;
+                    cache = android.graphics.Bitmap.createBitmap(w, h,
+                            android.graphics.Bitmap.Config.ARGB_8888);
+                    float d = getResources().getDisplayMetrics().density;
+                    float eMid = edgeMidDp * d;
+                    float eSide = edgeSideDp * d;
+                    float top1 = h / 3f;
+                    float bot1 = h * 2f / 3f;
+                    int[] px = new int[w * h];
+                    for (int x = 0; x < w; x++) {
+                        float side = Math.abs((x + 0.5f) / w * 2f - 1f); // 0=正中, 1=左右两端
+                        float edge = eMid + (eSide - eMid) * side;
+                        float top0 = edge;
+                        float bot0 = h - edge;
+                        for (int y = 0; y < h; y++) {
+                            int a;
+                            if (y <= top0 || y >= bot0) a = 0;
+                            else if (y < top1) a = (int) (coreAlpha * (y - top0) / (top1 - top0));
+                            else if (y <= bot1) a = coreAlpha;
+                            else a = (int) (coreAlpha * (bot0 - y) / (bot0 - bot1));
+                            px[y * w + x] = (a << 24); // 纯黑 + alpha
+                        }
+                    }
+                    cache.setPixels(px, 0, w, 0, 0, w, h);
+                }
+                c.drawBitmap(cache, b.left, b.top, null);
             }
             @Override public void setAlpha(int a) {}
             @Override public void setColorFilter(android.graphics.ColorFilter f) {}
