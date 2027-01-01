@@ -182,6 +182,9 @@ public final class ChargeTimer {
                 boolean anyOnlineOn = false;
                 boolean anyCharging = false, anyFull = false, anyNotCharging = false, anyDischarging = false;
                 for (java.io.File d : dirs) {
+                    // v98: skip battery dirs; online=1 means battery present, not charger present
+                    String dname = d.getName();
+                    if (dname.equals("Battery") || dname.endsWith("_battery")) continue;
                     java.io.File online = new java.io.File(d, "online");
                     if (online.exists()) {
                         String on = readSmall(online);
@@ -215,7 +218,7 @@ public final class ChargeTimer {
         } catch (Throwable ignored) {}
         // 兜底：直接读失败时走 shell
         try {
-            String cmd = "for d in /sys/class/power_supply/*/; do "
+            String cmd = "for d in /sys/class/power_supply/*/; do b=$(basename $d); [ $b = Battery -o $b = hisi_bk_battery ] && continue; "
                     + "o=$(cat $d/online 2>/dev/null); s=$(cat $d/status 2>/dev/null); "
                     + "case \"$o\" in 1) echo Y; exit 0;; esac; "
                     + "case \"$s\" in *Charging*|Full|*Not*charging*) echo Y; exit 0;; esac; "
