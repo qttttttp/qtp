@@ -50,7 +50,8 @@ public final class ExternalIme {
             "中文兔",   "A|com.ok.text\nE|s|text|a%TEXT%",
             // v87b: 与 Tasker 实测成功的写法对齐 —— 必须显式写 PKG|com.ok，
             // Android 8+ 隐式广播会被系统限制（尤其 API 30+ 包可见性过滤），不带包名对方收不到
-            "ok影视",   "A|com.ok.text\nPKG|com.ok\nE|s|text|%TEXT%",
+            // v122: 与中文兔/默认协议一致，text 值前加 'a' 前缀（a%TEXT%）
+            "ok影视",   "A|com.ok.text\nPKG|com.ok\nE|s|text|a%TEXT%",
             "ADB输入法",    "A|ADB_INPUT_TEXT\nE|s|msg|%TEXT%",
             "MX Player",   DEFAULT_PLAYER_CFG,
             "MX Player Pro",

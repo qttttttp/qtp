@@ -38,6 +38,7 @@ import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
@@ -80,6 +81,7 @@ public class LauncherActivity extends Activity {
     boolean dragging;
     boolean autoDone = false;
     TextView clockTv, dateTv;
+    int clockSec = -1; // v122: 时钟刷新时记住的秒（0..59），用于对齐下一整分钟
     android.widget.ImageView wallView;
     View headerView;
     Button ctrlBtn, dServerBtn, dCloseBtn;
@@ -175,7 +177,7 @@ public class LauncherActivity extends Activity {
         enterImmersive();
         ensurePosters();
         ui.postDelayed(autoRunRunnable, 800L);
-        ui.post(clockRunnable);
+        // v122: 时钟调度统一由 onResume 启动（进桌面即刷新并记住秒）
     }
 
     private void enterImmersive() {
@@ -232,12 +234,22 @@ public class LauncherActivity extends Activity {
         super.onResume();
         enterImmersive();
         ui.postDelayed(new Runnable() { public void run() { enterImmersive(); } }, 500L);
+        // v122: 进入桌面立即刷新一次并记住当前秒，之后按对齐的整分钟（秒数进位）刷新
+        ui.removeCallbacks(clockRunnable);
+        ui.post(clockRunnable);
         // v80: 不再每次进桌面都重拉海报；只在还没有缓存时补拉一次
         try {
             loadPosterCache();
             ensurePosters(cacheInvalidated);
             cacheInvalidated = false;
         } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onPause() {
+        // v122: 离开桌面窗口后停止时钟调度，回到桌面时重新记住秒并对齐下一整分钟
+        ui.removeCallbacks(clockRunnable);
+        super.onPause();
     }
 
     @Override
@@ -280,15 +292,25 @@ public class LauncherActivity extends Activity {
         }
     };
 
+    /** v122: 刷新时记住当前的秒，等到秒数涨到 60（分钟进位）时再刷新；此后桌面窗口内按 1 分钟刷新。 */
     final Runnable clockRunnable = new Runnable() {
         public void run() {
-            updateClock();
-            ui.postDelayed(this, 30000L);
+            Calendar cal = Calendar.getInstance();
+            clockSec = cal.get(Calendar.SECOND);
+            updateClock(cal.getTime());
+            // 距下一整分钟的毫秒数；+50ms 避免提前几毫秒触发导致仍显示旧分钟
+            long delay = (60L - clockSec) * 1000L - cal.get(Calendar.MILLISECOND) + 50L;
+            if (delay < 50L) delay = 50L;
+            if (delay > 60050L) delay = 60050L;
+            ui.postDelayed(this, delay);
         }
     };
 
     void updateClock() {
-        Date now = new Date();
+        updateClock(new Date());
+    }
+
+    void updateClock(Date now) {
         if (clockTv != null) clockTv.setText(new SimpleDateFormat("HH:mm").format(now));
         if (dateTv != null) dateTv.setText(new SimpleDateFormat("M月d日 EEEE").format(now));
     }
@@ -501,6 +523,18 @@ public class LauncherActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         int kc = e.getKeyCode();
+        // v121: 弹窗显示时把遥控按键（含返回）转发给弹窗，不操作背后的桌面图标
+        if (DialogRemote.isShowing()) {
+            if (kc == android.view.KeyEvent.KEYCODE_BACK
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_UP
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    || kc == android.view.KeyEvent.KEYCODE_ENTER) {
+                if (DialogRemote.forwardKey(kc, e)) return true;
+            }
+        }
         boolean isDpad = kc == android.view.KeyEvent.KEYCODE_DPAD_UP
                 || kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN
                 || kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT
@@ -1172,7 +1206,7 @@ public class LauncherActivity extends Activity {
     void showControlMenu() {
         final String[] items = {"ht-server 面板", "全部应用", "新增桌面按钮", "重新加载桌面",
                 "网络设置（原生）", "信号源", "打开安卓原生设置"};
-        new AlertDialog.Builder(this).setTitle("ht 桌面").setItems(items, new DialogInterface.OnClickListener() {
+        new DialogRemote.Builder(this).setTitle("ht 桌面").setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) startActivity(new Intent(LauncherActivity.this, PanelActivity.class));
                 else if (w == 1) openDrawer();
@@ -1509,13 +1543,13 @@ public class LauncherActivity extends Activity {
         if (fi < 0 || fi >= fs0.size()) return;
         final String name = fs0.get(fi)[0];
         final String[] items = {"重命名目录", "移出应用…", "删除目录"};
-        new AlertDialog.Builder(this).setTitle("目录「" + name + "」").setItems(items, new DialogInterface.OnClickListener() {
+        new DialogRemote.Builder(this).setTitle("目录「" + name + "」").setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) {
                     final EditText et = new EditText(LauncherActivity.this);
                     et.setSingleLine(true); et.setText(name);
                     enableEditOnClick(et);
-                    AlertDialog dlg = new AlertDialog.Builder(LauncherActivity.this).setTitle("重命名目录")
+                    AlertDialog dlg = new DialogRemote.Builder(LauncherActivity.this).setTitle("重命名目录")
                             .setView(et)
                             .setPositiveButton("确定", new DialogInterface.OnClickListener() {
                                 public void onClick(DialogInterface dd, int ww) {
@@ -1538,7 +1572,7 @@ public class LauncherActivity extends Activity {
                                 getPackageManager().getApplicationInfo(pkgs[i], 0))); }
                         catch (Throwable e) { names[i] = pkgs[i]; }
                     }
-                    new AlertDialog.Builder(LauncherActivity.this).setTitle("移出应用")
+                    new DialogRemote.Builder(LauncherActivity.this).setTitle("移出应用")
                             .setItems(names, new DialogInterface.OnClickListener() {
                                 public void onClick(DialogInterface ddd, int wy) {
                                     List<String[]> cc = loadFolders();
@@ -1729,7 +1763,7 @@ public class LauncherActivity extends Activity {
                 "删除这个按钮",
                 "网络背景图（输入图片网址）"
         };
-        new AlertDialog.Builder(this).setTitle("按钮菜单").setItems(items, new DialogInterface.OnClickListener() {
+        new DialogRemote.Builder(this).setTitle("按钮菜单").setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) renameTile(idx);
                 else if (w == 1) pickAppFor(idx);
@@ -1747,7 +1781,7 @@ public class LauncherActivity extends Activity {
         et.setSingleLine(true);
         et.setHint("https://example.com/poster.jpg");
         enableEditOnClick(et);
-        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("网络背景图网址").setView(et)
+        AlertDialog dlg = new DialogRemote.Builder(this).setTitle("网络背景图网址").setView(et)
                 .setPositiveButton("下载并设置", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         String u = et.getText().toString().trim();
@@ -1804,7 +1838,7 @@ public class LauncherActivity extends Activity {
         et.setSingleLine(true);
         et.setText(t.name == null ? "" : t.name);
         enableEditOnClick(et);
-        AlertDialog rdlg = new AlertDialog.Builder(this).setTitle("修改按钮名称").setView(et)
+        AlertDialog rdlg = new DialogRemote.Builder(this).setTitle("修改按钮名称").setView(et)
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         String s = et.getText().toString().trim();
@@ -1918,7 +1952,7 @@ public class LauncherActivity extends Activity {
         final String[] arr = labels.toArray(new String[0]);
         String pth = dir.getAbsolutePath();
         String title = "选择背景图 · " + (pth.length() > 34 ? ("…" + pth.substring(pth.length() - 34)) : pth);
-        new AlertDialog.Builder(this).setTitle(title).setItems(arr, new DialogInterface.OnClickListener() {
+        new DialogRemote.Builder(this).setTitle(title).setItems(arr, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 int off = hasUp ? 1 : 0;
                 if (hasUp && w == 0) { browseBg(idx, dir.getParentFile()); return; }
@@ -1957,7 +1991,7 @@ public class LauncherActivity extends Activity {
         final String[] items = inFolder
                 ? new String[]{"添加到桌面", "新建目录并移入", "移动到目录", "移出目录", "卸载此应用"}
                 : new String[]{"添加到桌面", "新建目录并移入", "移动到目录", "卸载此应用"};
-        new AlertDialog.Builder(this).setTitle(label).setItems(items, new DialogInterface.OnClickListener() {
+        new DialogRemote.Builder(this).setTitle(label).setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) addTileByApp(label, pkg, act);
                 else if (w == 1) newFolderWithApp(label, pkg, act);
@@ -2001,7 +2035,7 @@ public class LauncherActivity extends Activity {
         et.setSingleLine(true);
         et.setHint("目录名称");
         enableEditOnClick(et);
-        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("新建目录并移入「" + label + "」").setView(et)
+        AlertDialog dlg = new DialogRemote.Builder(this).setTitle("新建目录并移入「" + label + "」").setView(et)
                 .setPositiveButton("确定", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         String name = et.getText().toString().trim();
@@ -2033,7 +2067,7 @@ public class LauncherActivity extends Activity {
         String[] items = new String[fs.size() + 1];
         items[0] = "＋ 新建目录…";
         for (int i = 0; i < fs.size(); i++) items[i + 1] = fs.get(i)[0];
-        new AlertDialog.Builder(this).setTitle("移动到目录…").setItems(items, new DialogInterface.OnClickListener() {
+        new DialogRemote.Builder(this).setTitle("移动到目录…").setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) { newFolderWithApp(label, pkg, act); return; }
                 String name = fs.get(w - 1)[0];
@@ -2055,7 +2089,7 @@ public class LauncherActivity extends Activity {
     }
 
     void confirmUninstall(final String label, final String pkg) {
-        new AlertDialog.Builder(this).setTitle("卸载 " + label)
+        new DialogRemote.Builder(this).setTitle("卸载 " + label)
                 .setMessage("包名：" + pkg + "\n确定卸载这个应用？")
                 .setPositiveButton("卸载", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) { doUninstall(pkg); }
@@ -2170,7 +2204,7 @@ public class LauncherActivity extends Activity {
         int sh = getResources().getDisplayMetrics().heightPixels;
         root2.addView(sv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, (int) (sh * 0.55)));
-        AlertDialog adlg = new AlertDialog.Builder(this).setTitle("选择应用（第三方在前）").setView(root2)
+        AlertDialog adlg = new DialogRemote.Builder(this).setTitle("选择应用（第三方在前）").setView(root2)
                 .setNegativeButton("取消", null).show();
         hideImeUntilClick(adlg);
     }
@@ -2229,7 +2263,7 @@ public class LauncherActivity extends Activity {
         int sh = getResources().getDisplayMetrics().heightPixels;
         wrap.addView(sv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, (int) (sh * 0.5)));
-        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("选择启动页面（★=主页面）")
+        AlertDialog dlg = new DialogRemote.Builder(this).setTitle("选择启动页面（★=主页面）")
                 .setView(wrap).setNegativeButton("取消", null).show();
         holder[0] = dlg;
         try { btns.get(0).requestFocus(); } catch (Throwable ignored) {}

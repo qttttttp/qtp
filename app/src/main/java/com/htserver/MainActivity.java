@@ -134,6 +134,15 @@ public class MainActivity extends Activity {
                 }
             } catch (Throwable ignored) {}
         }
+        // v121: MainActivity 自己的 AlertDialog 输入框（广播协议配置、投屏名称、开机脚本等），
+        // 弹窗是独立 Window，getCurrentFocus() 看不到里面的 EditText，由 DialogRemote 登记。
+        try {
+            EditText de = DialogRemote.activeEdit;
+            if (de != null && de.isShown() && de.getWindowToken() != null
+                    && (de.hasWindowFocus() || de.isFocused())) {
+                return de;
+            }
+        } catch (Throwable ignored) {}
         // v86b: 桌面模式（LauncherActivity 的 AlertDialog 输入框）—— 之前只看 MainActivity.instance，
         // 桌面弹窗里的输入框写了也返回 null，于是掉到 root 的 input text 分支（中文输不进去）。
         try {
@@ -483,6 +492,19 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         int kc = e.getKeyCode();
+        // v121: 弹窗显示时把遥控按键（含返回键）转发给弹窗窗口，
+        // 不再用主界面 moveFocusByKey 操作背后的按钮，也不会被 BACK 退出 Activity
+        if (DialogRemote.isShowing()) {
+            if (kc == android.view.KeyEvent.KEYCODE_BACK
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_UP
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    || kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    || kc == android.view.KeyEvent.KEYCODE_ENTER) {
+                if (DialogRemote.forwardKey(kc, e)) return true;
+            }
+        }
         boolean isDpad = kc == android.view.KeyEvent.KEYCODE_DPAD_UP
                 || kc == android.view.KeyEvent.KEYCODE_DPAD_DOWN
                 || kc == android.view.KeyEvent.KEYCODE_DPAD_LEFT
@@ -761,7 +783,7 @@ public class MainActivity extends Activity {
         }
         h.applyCat();
 
-        new AlertDialog.Builder(this)
+        new DialogRemote.Builder(this)
                 .setTitle("广播协议配置")
                 .setView(root)
                 .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
@@ -919,7 +941,7 @@ public class MainActivity extends Activity {
                 "插电开机：" + (bOn ? "开" : "关"),
                 "恢复（清除插电开机设置）"
         };
-        new AlertDialog.Builder(this).setTitle("拔电关机").setItems(items,
+        new DialogRemote.Builder(this).setTitle("拔电关机").setItems(items,
                 new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) {
                         if (which == 0) {
@@ -960,7 +982,7 @@ public class MainActivity extends Activity {
         tv.setTextIsSelectable(true);
         tv.setPadding(dp(4), dp(8), dp(4), dp(4));
         box.addView(tv);
-        new AlertDialog.Builder(this).setTitle("投屏名称 / 投屏地址").setView(box)
+        new DialogRemote.Builder(this).setTitle("投屏名称 / 投屏地址").setView(box)
                 .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) {
                         String nm = et.getText().toString().trim();
@@ -988,7 +1010,7 @@ public class MainActivity extends Activity {
                 "设置成系统默认桌面（ht 桌面）",
                 "移动网络/SIM：" + (MobileControl.isOff(this) ? "已禁用（点此恢复）" : "正常（点此禁用）")
         };
-        new AlertDialog.Builder(this)
+        new DialogRemote.Builder(this)
                 .setTitle("权限设置")
                 .setItems(items, new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) {
@@ -1064,7 +1086,7 @@ public class MainActivity extends Activity {
                 "开环子目录：" + (Prefs.bootShDir(this).length() == 0 ? "（仓库根）" : Prefs.bootShDir(this)),
                 "选脚本（多选）"
         };
-        new AlertDialog.Builder(this)
+        new DialogRemote.Builder(this)
                 .setTitle("开机自启脚本")
                 .setItems(opts, new android.content.DialogInterface.OnClickListener() {
                     public void onClick(android.content.DialogInterface d, int which) {
@@ -1077,7 +1099,7 @@ public class MainActivity extends Activity {
                             final EditText et = new EditText(MainActivity.this);
                             et.setText(Prefs.bootShDir(MainActivity.this));
                             et.setHint("相对路径，如 scripts 或 Download/scripts");
-                            new AlertDialog.Builder(MainActivity.this)
+                            new DialogRemote.Builder(MainActivity.this)
                                     .setTitle("开机脚本目录")
                                     .setView(et)
                                     .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener() {
@@ -1113,7 +1135,7 @@ public class MainActivity extends Activity {
         if (l != null) for (String x : l.split(",")) if (x != null && x.trim().length() > 0) cur.add(x.trim());
         final boolean[] checked = new boolean[all.size()];
         for (int i = 0; i < all.size(); i++) checked[i] = cur.contains(all.get(i));
-        new AlertDialog.Builder(this)
+        new DialogRemote.Builder(this)
                 .setTitle("选开机要跑的脚本（多选）")
                 .setMultiChoiceItems(all.toArray(new String[0]), checked,
                         new android.content.DialogInterface.OnMultiChoiceClickListener() {
@@ -1402,6 +1424,13 @@ public class MainActivity extends Activity {
         if (ip == null) { toast("当前没有局域网 IP，无法生成下载地址"); return; }
         int port = Prefs.cmdPort(this);
         final String url = "http://" + ip + ":" + port + "/htremote.apk";
+        // v121: 二维码按屏幕尺寸自适应，不再写死 260dp（小屏/低分辨率会被裁切或挤掉按钮）
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int minSide = Math.min(dm.widthPixels, dm.heightPixels);
+        int qrPx = Math.min(dp(260), (int) (minSide * 0.42f));
+        int maxByH = (int) (dm.heightPixels * 0.80f) - dp(110);
+        if (qrPx > maxByH) qrPx = Math.max(dp(120), maxByH);
+        if (qrPx < dp(120)) qrPx = dp(120);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -1409,8 +1438,10 @@ public class MainActivity extends Activity {
         try {
             QrCode qr = QrCode.encode(url);
             android.widget.ImageView iv = new android.widget.ImageView(this);
-            iv.setImageBitmap(qr.toBitmap(dp(260), 3, 0xFF000000, 0xFFFFFFFF));
-            box.addView(iv, new LinearLayout.LayoutParams(dp(260), dp(260)));
+            iv.setAdjustViewBounds(true);
+            iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            iv.setImageBitmap(qr.toBitmap(qrPx, 3, 0xFF000000, 0xFFFFFFFF));
+            box.addView(iv, new LinearLayout.LayoutParams(qrPx, qrPx));
         } catch (Throwable t) {
             TextView err = new TextView(this);
             err.setText("二维码生成失败：" + t);
@@ -1419,11 +1450,15 @@ public class MainActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText("手机扫码下载「ht遥控」" + (char)10 + url + (char)10 + (char)10 + "手机需与电视在同一局域网");
         tv.setTextColor(0xFFE8EDF5);
-        tv.setTextSize(12);
+        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
         tv.setGravity(Gravity.CENTER);
         tv.setTextIsSelectable(true);
+        tv.setMaxWidth(Math.max(dp(160), dm.widthPixels - dp(60)));
         box.addView(tv);
-        new AlertDialog.Builder(this).setTitle("下载 ht遥控").setView(box)
+        // 外面包一层 ScrollView：极小屏也能完整滚动看到二维码与网址
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box, new ScrollView.LayoutParams(-1, -2));
+        new DialogRemote.Builder(this).setTitle("下载 ht遥控").setView(sv)
                 .setPositiveButton("关闭", null).show();
     }
 
@@ -1470,7 +1505,7 @@ public class MainActivity extends Activity {
                 + "推荐开启「桌面接管」：已授权的无障碍服务在按 Home 键、开机或清理后台回到华为桌面时，"
                 + "自动把 ht 桌面拉回前台；不改系统文件、可随时关闭。\n\n"
                 + "（下方 ADB 命令仅供非封锁机型或排查，本机 EMUI 9 大概率同样被拒）";
-        new AlertDialog.Builder(this)
+        new DialogRemote.Builder(this)
                 .setTitle("华为桌面限制")
                 .setMessage(msg)
                 .setPositiveButton(takeover ? "桌面接管已开启" : "启用桌面接管（推荐）",
