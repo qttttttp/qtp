@@ -159,6 +159,21 @@ public final class ChargeTimer {
      *   - 任一 status == Full（满电停充，仍然插着）；
      *   - 没有可读的 online 节点时，status == Not charging 也算插着（华为等关停充电路径仍插电）。
      */
+    /** v97: 读任一 power_supply 节点的 current_now（微安，正=进电）。读不到返回 -1。 */
+    private static long batteryCurrentNow(java.io.File[] dirs) {
+        if (dirs == null) return -1;
+        for (int i = 0; i < dirs.length; i++) {
+            if (dirs[i] == null) continue;
+            java.io.File f = new java.io.File(dirs[i], "current_now");
+            if (!f.exists()) continue;
+            try {
+                String v = readSmall(f);
+                if (v != null && v.length() > 0) return Long.parseLong(v.trim());
+            } catch (Throwable ignored) {}
+        }
+        return -1;
+    }
+
     public static boolean charging() {
         try {
             java.io.File root = new java.io.File("/sys/class/power_supply");
@@ -183,12 +198,18 @@ public final class ChargeTimer {
                         }
                     }
                 }
-                // v83b: 优先级 —— 充电中 > online=1 > Full > 明确 Discharging=拔电 > Not charging(停充但插着) > 其余
+                // v97: Not charging 不再直接当「插着电」——部分机型拔掉充电线后 status 也报
+                // Not charging，导致拔电永远检测不到（v83b 的回归）。
+                // 现在：充电中/online=1/Full 才算插着；Discharging 或 Not charging 一律按拔电，
+                // 除非电池 current_now 明显为正（仍在进电）。
                 if (anyCharging) return true;
                 if (anyOnlineOn) return true;
                 if (anyFull) return true;
                 if (anyDischarging) return false;
-                if (anyNotCharging) return true;
+                if (anyNotCharging) {
+                    long cur = batteryCurrentNow(dirs);
+                    return cur > 0;
+                }
                 return false;
             }
         } catch (Throwable ignored) {}

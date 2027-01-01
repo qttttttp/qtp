@@ -243,6 +243,57 @@ public final class ExternalIme {
         }
     }
 
+    /**
+     * v95: 追加式广播 —— 与 commit 相同，但自动给 Intent 加一个 extra 表示「不整段替换」：
+     *   append=true（boolean）。接收方收到后应按追加/插入处理，而不是 setText 覆盖全文。
+     */
+    public static boolean commitAppend(Context ctx, String text) {
+        if (text == null) text = "";
+        String cfg = Prefs.extIntentCfg(ctx);
+        if (cfg == null || cfg.trim().length() == 0) return commit(ctx, text);
+        try {
+            Config c = parseConfig(cfg);
+            Intent i = buildIntent(c, text);
+            i.putExtra("append", true);
+            i.putExtra("ht_append", true);
+            if ("activity".equalsIgnoreCase(c.mode)) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(i);
+            } else {
+                i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+                String pkg = i.getPackage();
+                int sentCnt = 1;
+                if (pkg == null || pkg.length() == 0) {
+                    try {
+                        java.util.List<android.content.pm.ResolveInfo> ris =
+                                ctx.getPackageManager().queryBroadcastReceivers(i, 0);
+                        java.util.Set<String> done = new java.util.HashSet<String>();
+                        done.add(ctx.getPackageName());
+                        for (int k = 0; k < ris.size(); k++) {
+                            String p2 = ris.get(k).activityInfo == null ? null
+                                    : ris.get(k).activityInfo.packageName;
+                            if (p2 == null || p2.length() == 0 || done.contains(p2)) continue;
+                            done.add(p2);
+                            Intent i2 = new Intent(i);
+                            i2.setPackage(p2);
+                            ctx.sendBroadcast(i2);
+                            sentCnt++;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                if (sentCnt == 1) ctx.sendBroadcast(i);
+                L.i("广播已发出(追加): " + i.getAction()
+                        + " pkg=" + (pkg == null ? "(未指定)" : pkg)
+                        + " 投递包数=" + sentCnt
+                        + " extras=" + i.getExtras());
+            }
+            return true;
+        } catch (Throwable t) {
+            L.e("Intent 追加发送失败: " + t);
+            return false;
+        }
+    }
+
     /** 播放器广播：用配置好的 Intent 打开视频链接。 */
     public static boolean play(Context ctx, String url) {
         String cfg = Prefs.playerIntentCfg(ctx);

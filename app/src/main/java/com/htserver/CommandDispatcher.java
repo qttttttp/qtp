@@ -106,13 +106,13 @@ public final class CommandDispatcher {
             if ("滑动".equals(name)) return doSwipe(arg);
             if ("滑动方向".equals(name)) return doSwipeDir(arg);
             if ("右击".equals(name)) return doRightClick();
-            if ("准备输入".equals(name)) {
-                synchronized (inputLock) { inputBuf = ""; }
-                return "OK(准备输入)";
-            }
-            if ("结束输入".equals(name)) {
-                synchronized (inputLock) { inputBuf = null; }
-                return "OK(结束输入)";
+            if ("移动网络".equals(name)) {
+                String a = arg == null ? "" : arg.trim();
+                if ("on=0".equals(a) || "off".equalsIgnoreCase(a) || "禁用".equals(a))
+                    return MobileControl.disable(ctx);
+                if ("on=1".equals(a) || "on".equalsIgnoreCase(a) || "恢复".equals(a))
+                    return MobileControl.restore(ctx);
+                return "OK(" + MobileControl.status(ctx) + " 用法: ~移动网络~ on=0|on=1)";
             }
             if ("输入".equals(name)) return doInput(arg);
             if ("设输入".equals(name)) return doSetInput(arg);
@@ -462,20 +462,11 @@ public final class CommandDispatcher {
     //------------------------------------------------------------------
     // 文字输入
     //------------------------------------------------------------------
-    // v93: 仅输入会话记忆 —— ht遥控 打开输入框时发 ~准备输入~，此后 ~输入~ 增量在这里累加，
-    // 广播出去的是「累计后的完整文本」，避免接收方 setText(增量) 把之前内容顶掉。
-    // ~设输入~ 视为整段输入：会话中则按新全文覆盖记忆，未会话时清空；~结束输入~ 清空。
-    private final Object inputLock = new Object();
-    private String inputBuf = null;    // null = 未开始会话
-
+    // v96: 取消会话记忆（~准备输入~ / ~结束输入~ 作废）。只区分两种输入：
+    //   ~输入~   → 只插入：广播自动带 extra append=true（表示不是整段替换），
+    //              不做 ACTION_SET_TEXT 整段覆盖；
+    //   ~设输入~ → 整段替换（保持原语义，见 doSetInput）。
     private String doInput(String text) {
-        // v93: 仅输入会话 —— 增量累加为完整文本后再发（空串照旧发，用来清最后一个字）
-        synchronized (inputLock) {
-            if (inputBuf != null) {
-                inputBuf = inputBuf + (text == null ? "" : text);
-                text = inputBuf;
-            }
-        }
         // v44: 本应用自身在前台且有聚焦输入框时直接写入（不需要 root/无障碍/输入法）
         String own = MainActivity.appendOwnInput(text);
         if (own != null) return own;
@@ -484,7 +475,8 @@ public final class CommandDispatcher {
         // （之前 root 模式下 doInput 直接走 input text，com.ok.text 这类广播从没发出去过）。
         int ch0 = Prefs.inputChannel(ctx);
         if (ch0 == 1 || ch0 == 2) {
-            boolean ok0 = ExternalIme.commit(ctx, text);
+            // v96: ~输入~ 的广播带 append=true 扩展（不整段替换，只插入）
+            boolean ok0 = ExternalIme.commitAppend(ctx, text);
             if (ch0 == 2) { try { HtIme.inputText(ctx, text); } catch (Throwable ignored) {} }
             if (ok0) {
                 String via0 = "第三方广播" + (ch0 == 2 ? "+内置输入法" : "");
@@ -523,49 +515,38 @@ public final class CommandDispatcher {
      * 无障碍 ACTION_SET_TEXT 整体重写；客户端每次发全文，天然无乱序问题。
      */
     private String doSetInput(String text) {
-        // v93: 整段替换 —— 会话中把记忆更新为新全文（后续增量接着累积，不丢前文）；
-        // 未开始会话时清除记忆（等下次 ~输入~ 重新开始记）。
-        synchronized (inputLock) {
-            inputBuf = (inputBuf != null) ? (text == null ? "" : text) : null;
-        }
-        String own = MainActivity.setOwnInput(text);
+        // v96: 设输入 = 整段替换（保持不变）。~输入~ 才是「只插入」。
+        String t = text == null ? "" : text;
+        String own = MainActivity.setOwnInput(t);
         if (own != null) return own;
-        // v88: 设输入也按「输入通道」定优先级 ——
-        // 实测 ok影视 搜索框 无障碍 ACTION_SET_TEXT 会返回 true 且节点回读也一致，
-        // 但界面文字没变（旧版报「OK(已同步输入框)」却没输入）。通道选了广播就发广播，
-        // 不再被无障碍的“假成功”挡住；无障碍只作兜底。
         int ch1 = Prefs.inputChannel(ctx);
         if (ch1 == 1 || ch1 == 2) {
-            boolean ok1 = ExternalIme.commit(ctx, text);
-            if (ch1 == 2) { try { HtIme.inputText(ctx, text); } catch (Throwable ignored) {} }
+            boolean ok1 = ExternalIme.commit(ctx, t);
+            if (ch1 == 2) { try { HtIme.inputText(ctx, t); } catch (Throwable ignored) {} }
             if (ok1) {
                 String via1 = "第三方广播" + (ch1 == 2 ? "+内置输入法" : "");
-                return "OK(设输入 " + text + " via " + via1 + ")";
+                return "OK(设输入 " + t + " via " + via1 + ")";
             }
             if (ch1 == 1) {
-                // 仅第三方广播 + 发送失败 → 尝试无障碍后报错
-                if (HtAccessibility.isReady() && HtAccessibility.setTextExact(text))
-                    return "OK(已同步输入框 " + text.length() + " 字)（广播失败，走无障碍）";
+                if (HtAccessibility.isReady() && HtAccessibility.setTextExact(t))
+                    return "OK(已同步输入框 " + t.length() + " 字)（广播失败，走无障碍）";
                 return "ERR: 第三方广播发送失败（检查广播协议配置）";
             }
-            // ch==2 广播失败 → 继续往下试无障碍/内置
         }
-        if (HtAccessibility.isReady() && HtAccessibility.setTextExact(text)) {
-            return "OK(已同步输入框 " + text.length() + " 字)";
+        if (HtAccessibility.isReady() && HtAccessibility.setTextExact(t)) {
+            return "OK(已同步输入框 " + t.length() + " 字)";
         }
         if (ch1 == 0 || ch1 == 2) {
-            try { HtIme.inputText(ctx, text); } catch (Throwable ignored) {}
-            return "OK(设输入 " + text + " via 内置输入法)（无障碍未生效）";
+            try { HtIme.inputText(ctx, t); } catch (Throwable ignored) {}
+            return "OK(设输入 " + t + " via 内置输入法)（无障碍未生效）";
         }
         if (useRoot() && env.inputText) {
-            // 无无障碍：只能追加（input text 无法替换），如实说明
-            String escaped = text.replace(" ", "%s").replace("'", "'\\''");
+            String escaped = t.replace(" ", "%s").replace("'", "'\\''");
             return ok(Shell.exec("input text '" + escaped + "'", 5000)) + "（仅追加，未替换）";
         }
         return "ERR: 整段替换输入框需要无障碍服务（设置里开启本应用的无障碍）";
     }
 
-    //------------------------------------------------------------------
     // screencap 可用性记忆：失败一次后 10 分钟内不再尝试
     //
     // 无 root 的 app 进程执行 screencap 会被 SELinux 拒绝（只返回空），但这个"试一次"

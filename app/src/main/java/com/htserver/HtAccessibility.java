@@ -594,6 +594,13 @@ public class HtAccessibility extends AccessibilityService {
      *
      * @return true=已写入；false=无障碍未连接/没有聚焦的可编辑输入框
      */
+    /** v95: 追加文本（不整段替换）：在聚焦输入框当前内容后插入 text。 */
+    public static boolean appendTextExact(String text) {
+        HtAccessibility s = instance;
+        if (s == null) return false;
+        return s.setText(text == null ? "" : text, true);
+    }
+
     public static boolean setTextExact(String text) {
         HtAccessibility s = instance;
         if (s == null) return false;

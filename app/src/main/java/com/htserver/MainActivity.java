@@ -985,7 +985,8 @@ public class MainActivity extends Activity {
                 "无障碍设置",
                 "修改系统设置（全局亮度 ~亮度~sys）",
                 "开机自启脚本 (sh)",
-                "设置成系统默认桌面（ht 桌面）"
+                "设置成系统默认桌面（ht 桌面）",
+                "移动网络/SIM：" + (MobileControl.isOff(this) ? "已禁用（点此恢复）" : "正常（点此禁用）")
         };
         new AlertDialog.Builder(this)
                 .setTitle("权限设置")
@@ -998,7 +999,13 @@ public class MainActivity extends Activity {
                         else if (which == 4) openAccessibility();
                         else if (which == 5) openWriteSettings();
                         else if (which == 6) showBootShDialog();
-                        else openHomeSettings();
+                        else if (which == 7) openHomeSettings();
+                        else {
+                            String r = MobileControl.isOff(MainActivity.this)
+                                    ? MobileControl.restore(MainActivity.this)
+                                    : MobileControl.disable(MainActivity.this);
+                            toast(r);
+                        }
                     }
                 })
                 .show();
