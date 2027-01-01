@@ -58,7 +58,7 @@ public class LauncherActivity extends Activity {
     SharedPreferences sp;
     final Handler ui = new Handler(Looper.getMainLooper());
     FrameLayout root;
-    ScrollView scroll;
+    FrameLayout scroll;   // v112: 主页固定不滚动（原 ScrollView 会在上下滑动时整体位移）
     LinearLayout grid;
     LinearLayout drawer;
     ScrollView drawerScroll;
@@ -300,11 +300,12 @@ public class LauncherActivity extends Activity {
         root.addView(wallView, wlp);
         applyWallpaper();
 
-        scroll = new ScrollView(this);
+        // v112: 主页容器改为 FrameLayout —— 上下滑动不再带动整个主页界面移动；
+        // 上滑拉抽屉仍由 dispatchTouchEvent 手势处理，抽屉内滚动仍走 drawerScroll
+        scroll = new FrameLayout(this);
         scroll.setBackgroundColor(0x00000000);
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.setFillViewport(true);
-        // v77: 允许子视图光晕画到外面（否则会被 ScrollView/LinearLayout 边缘裁掉）
+        // v77: 允许子视图光晕画到外面（否则会被容器边缘裁掉）
         scroll.setClipChildren(false);
         scroll.setClipToPadding(false);
 
