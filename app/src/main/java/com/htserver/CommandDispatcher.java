@@ -554,17 +554,35 @@ public final class CommandDispatcher {
     // 能力检测已判定不可用时直接跳过；检测不准时也只在首次失败后停 10 分钟再试。
     //------------------------------------------------------------------
     private static volatile long screencapDeadUntil = 0L;
+    private static volatile long lastEnvRefreshAt = 0L;
+
+    /** v118: 截图前若尚未检测到特权 shell，每 30 秒重测一次能力。
+     *  open 机时 su 首次授权弹窗未点，开机检测会把 root 永久缓存成 false；
+     *  用户授权后再截图时重测即可恢复 root/screencap 通道，不必重启服务。 */
+    private void refreshEnvIfNeeded() {
+        if (env == null || env.hasShell()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastEnvRefreshAt < 30000L) return;
+        lastEnvRefreshAt = now;
+        Shell.resetRootCache();
+        env.detect(ctx);
+        L.i("截图前重测能力: root=" + env.root + " adbLocal=" + env.adbLocal
+                + " screencap=" + env.screencap + " a11yConnected=" + env.a11yConnected);
+    }
 
     private static boolean shouldTryScreencap(RootEnv e) {
-        if (e != null && !e.screencap) return false;
+        // v118: 有 root / 本地 ADB 时绝不能因启动时一次性能力探测失败而永久跳过 screencap
+        // ——那正是「设备有 root 却报 screencap 无权限」的根因。
+        if (e != null && !e.screencap && !e.hasShell()) return false;
         return System.currentTimeMillis() >= screencapDeadUntil;
     }
 
     private static void markScreencapDead(String why) {
         boolean first = System.currentTimeMillis() >= screencapDeadUntil;
-        screencapDeadUntil = System.currentTimeMillis() + 10 * 60 * 1000L;
+        // 10 分钟冷却太长：su 首次授权弹窗/临时负载失败后，root 已可用却还在冷却期。
+        screencapDeadUntil = System.currentTimeMillis() + 60 * 1000L;
         if (first) {
-            L.i("screencap 标记不可用 10 分钟（" + why + "），期间截图直接走无障碍/MediaProjection");
+            L.i("screencap 标记不可用 60 秒（" + why + "），期间截图直接走无障碍/MediaProjection");
         }
     }
 
@@ -572,6 +590,7 @@ public final class CommandDispatcher {
     // 截图：root 用 screencap；无 root 用 MediaProjection
     //------------------------------------------------------------------
     private String doScreenshot(String stampRaw) {
+        refreshEnvIfNeeded();
         String stamp = stampRaw == null ? "" : stampRaw.replaceAll("[^0-9A-Za-z_-]", "");
         if (stamp.length() == 0) stamp = String.valueOf(System.currentTimeMillis());
         File out = new File(shotDir, stamp + ".png");
@@ -582,7 +601,7 @@ public final class CommandDispatcher {
         if (shouldTryScreencap(env)) {
             try {
                 String cmd = "screencap -p '" + out.getAbsolutePath() + "'";
-                int scTimeout = (env != null && env.screencap) ? 8000 : 1500;
+                int scTimeout = (env != null && (env.screencap || env.hasShell())) ? 8000 : 1500;
                 String r = Shell.exec(cmd, scTimeout);
                 if (out.exists() && out.length() > 64) {
                     L.i("截图完成(screencap 本地进程): " + out.getName());
@@ -619,10 +638,16 @@ public final class CommandDispatcher {
         // 【兜底】MediaProjection
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
+                // v118: 区分「系统已勾选无障碍但服务未连接」和「本机不支持」，避免误导用户去点截屏授权
+                boolean a11yEnabled = HtAccessibility.isEnabled(ctx);
+                String a11yWhy = a11yEnabled
+                        ? "无障碍已勾选但服务未连接（请重启服务端或重勾无障碍）"
+                        : "本机不支持无障碍截屏";
                 return "ERR: 截图失败（screencap 无权限"
-                        + (a11yTried ? "、无障碍截图未返回画面" : "、本机不支持无障碍截屏")
+                        + (a11yTried ? "、无障碍截图未返回画面" : "、" + a11yWhy)
                         + "，且未授权截屏）。"
-                        + "请到【电视上】的服务端 App 点「截屏 ✗点授权」，在系统弹窗选「立即开始」；"
+                        + "有 root / 本地 ADB 的设备请在服务端点「重新检测」后重试；"
+                        + "无 root 设备请到【电视上】的服务端 App 点「截屏 ✗点授权」，在系统弹窗选「立即开始」；"
                         + "安卓 11+ 也可在系统设置开启本应用无障碍服务后免授权截图";
             }
             CaptureManager.restore(ctx);
@@ -698,6 +723,7 @@ public final class CommandDispatcher {
     }
 
     private byte[] doScreenshotBytes(int jpegQuality) {
+        refreshEnvIfNeeded();
         // 等电视画面稳定再截，避免取点点击后截到旧画面（只在紧邻变更时等待）
         settleBeforeShot();
         byte[] img = null;
@@ -710,7 +736,7 @@ public final class CommandDispatcher {
         if (shouldTryScreencap(env)) {
             try {
                 // 能力检测已判定 screencap 不可用时只给短超时（详见 doScreenshot 注释）
-                int scTimeout = (env != null && env.screencap) ? 8000 : 1500;
+                int scTimeout = (env != null && (env.screencap || env.hasShell())) ? 8000 : 1500;
                 byte[] png = Shell.execBytes("screencap -p", scTimeout);
                 if (png != null && png.length > 64 && png[0] == (byte) 0x89 && png[1] == 0x50) {
                     img = png;
@@ -740,8 +766,10 @@ public final class CommandDispatcher {
         // 【兜底】MediaProjection：仅当 screencap / 无障碍都不可用且已授权时才尝试。
         if (img == null && android.os.Build.VERSION.SDK_INT >= 21) {
             if (!CaptureManager.authorized()) {
+                boolean a11yEnabled = HtAccessibility.isEnabled(ctx);
                 L.e("内存截图失败：screencap 无权限"
-                        + (a11yTried ? "、无障碍截图未返回画面（原因见上一行）" : "（本机不支持无障碍截屏）")
+                        + (a11yTried ? "、无障碍截图未返回画面（原因见上一行）"
+                                : (a11yEnabled ? "、无障碍已勾选但服务未连接" : "（本机不支持无障碍截屏）"))
                         + "，且未授权 MediaProjection（" + CaptureManager.authReason() + "）");
             } else {
                 CaptureManager.restore(ctx);

@@ -41,7 +41,11 @@ public final class RootEnv {
         inputLongpress = input.contains("longpress");
 
         String sc = Shell.exec("screencap", 3000).toLowerCase(Locale.US);
-        screencap = sc.contains("screencap") || sc.contains("-p") || sc.contains("usage");
+        // v118: 有 root / 本地 ADB 时，screencap -p 走 su 或 adb shell，不依赖
+        // 启动时无参 screencap 的文本探测（su 首次授权弹窗、探测超时都会让它误判 false）。
+        // 旧版把 screencap 绑死在这一次探测上，导致「明明有 root 却永不尝试 screencap」。
+        screencap = (root || adbLocal)
+                || sc.contains("screencap") || sc.contains("-p") || sc.contains("usage");
 
         String se = Shell.exec("sendevent", 3000).toLowerCase(Locale.US);
         sendevent = se.contains("sendevent") || se.contains("usage");
