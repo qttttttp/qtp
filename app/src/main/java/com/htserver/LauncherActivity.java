@@ -416,6 +416,9 @@ public class LauncherActivity extends Activity {
 
         setContentView(root);
         renderTiles();
+        // v113: 首次 renderTiles 时 View 尚未 layout，header/容器高度都是 0；
+        // layout 完成后按真实高度重算一次，约束图标行不越过日期
+        root.post(new Runnable() { @Override public void run() { renderTiles(); } });
     }
 
     /** 整屏事件拦截：上滑超过阈值（含底部向上滑）就拉起应用抽屉（OneTV 下拉/上滑抽屉交互）。 */
@@ -751,10 +754,16 @@ public class LauncherActivity extends Activity {
 
     void renderTiles() {
         // v55: 主页大图标只占一行，最多 5 列，列宽随屏幕宽度自适应；超过 5 个可横向滑动
+        // v114: grid 由 weight=1 填满 header 下方空间，行 Gravity.BOTTOM 贴容器底部；
+        // 清掉旧的 minHeight（按全屏高度计算，会把 grid 顶高导致图标位置偏移）
+        grid.setMinimumHeight(0);
+        int availH = 0;
         try {
-            int sh0 = getResources().getDisplayMetrics().heightPixels;
+            int sh0 = (scroll != null && scroll.getHeight() > 0)
+                    ? scroll.getHeight() : getResources().getDisplayMetrics().heightPixels;
             int hh = (headerView != null && headerView.getHeight() > 0) ? headerView.getHeight() : dp(190);
-            grid.setMinimumHeight(Math.max(dp(200), sh0 - hh - dp(56) - dp(30)));
+            // v113: 主页固定不滚动 —— 图标行顶部必须落在日期下方（额外留 8dp 安全间距）
+            availH = Math.max(dp(140), sh0 - hh - dp(56) - dp(30) - dp(8));
         } catch (Throwable ignored) {}
         grid.removeAllViews();
         tileBtns.clear();
@@ -794,6 +803,11 @@ public class LauncherActivity extends Activity {
         if (cellW < dp(64)) cellW = dp(64);
         // v80: 固定宽高比 3:4 —— 宽度算完后高度按比例确定，并补偿两侧光晕边距
         tileH = Math.round(cellW / TILE_ASPECT) + dp(TILE_PAD_DP) * 2;
+        // v113: 图标行高于日期下方可用空间时等比缩小，避免 Gravity.BOTTOM 把整行顶出上边遮住日期
+        if (availH > 0 && tileH > availH) {
+            tileH = availH;
+            cellW = Math.max(dp(64), Math.round((tileH - dp(TILE_PAD_DP) * 2) * TILE_ASPECT));
+        }
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);

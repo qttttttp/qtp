@@ -52,6 +52,7 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
             android:exported="true"
             android:launchMode="singleTask"
+            android:stateNotNeeded="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:screenOrientation="landscape">
             <intent-filter>

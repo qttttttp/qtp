@@ -1427,8 +1427,92 @@ public class MainActivity extends Activity {
                 .setPositiveButton("关闭", null).show();
     }
 
-    /** 设置成系统桌面：打开「主屏幕」选择页，并把本应用的 ht 桌面设为默认 HOME。 */
+    /** 设置成系统桌面：华为 EMUI 9 走专项引导，其它机型打开「主屏幕」选择页。 */
     private void openHomeSettings() {
+        // v114: 华为 EMUI 9 起官方禁止第三方桌面设为默认（设置页里没有本应用），
+        // 需先停用华为桌面（可逆）。有 root / 本地 ADB 时可一键完成，否则给出可复制的 ADB 命令。
+        if (isHuaweiHomeBlocked()) {
+            showHuaweiHomeDialog();
+            return;
+        }
+        openHomeSettingsRaw();
+    }
+
+    /** v114: 华为/荣耀且装有华为桌面时返回 true（EMUI 9 起封锁第三方默认桌面）。 */
+    private boolean isHuaweiHomeBlocked() {
+        String mf = android.os.Build.MANUFACTURER == null ? "" : android.os.Build.MANUFACTURER.toUpperCase(java.util.Locale.US);
+        if (!mf.contains("HUAWEI") && !mf.contains("HONOR")) return false;
+        return findHuaweiLauncherPkg() != null;
+    }
+
+    private String findHuaweiLauncherPkg() {
+        try {
+            java.util.List<android.content.pm.PackageInfo> pkgs = getPackageManager().getInstalledPackages(0);
+            for (android.content.pm.PackageInfo pi : pkgs) {
+                String p = pi.packageName == null ? "" : pi.packageName.toLowerCase(java.util.Locale.US);
+                if (p.contains("huawei") && p.contains("launcher")) return pi.packageName;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** v114: 华为默认桌面引导 —— 一键停用华为桌面并绑定本应用，或复制 ADB 命令。 */
+    private void showHuaweiHomeDialog() {
+        final String hwPkg = findHuaweiLauncherPkg();
+        final String pkg = hwPkg == null ? "com.huawei.android.launcher" : hwPkg;
+        final String shellCmd = "pm disable-user " + pkg
+                + "; cmd package set-home-activity com.htserver/.LauncherActivity";
+        final String adbCmd = "adb shell pm disable-user " + pkg + "\n"
+                + "adb shell cmd package set-home-activity com.htserver/.LauncherActivity";
+        final String msg = "华为 EMUI 9 起禁止将第三方桌面设为默认桌面，"
+                + "系统「默认应用 → 桌面」列表里不会出现本应用（Nova 等第三方桌面同样如此）。\n\n"
+                + "需先停用华为桌面（可随时用 adb shell pm enable " + pkg + " 恢复），"
+                + "再把本应用绑定为默认主屏幕。\n\n"
+                + "电脑 ADB 命令：\n" + adbCmd;
+        new AlertDialog.Builder(this)
+                .setTitle("华为桌面限制")
+                .setMessage(msg)
+                .setPositiveButton("一键设为默认", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        if (!Shell.hasRoot() && !Shell.useAdb()) {
+                            toast("无 root / 本地 ADB，已复制命令请在电脑执行");
+                            copyText(adbCmd);
+                            return;
+                        }
+                        toast("正在设置，请稍候…");
+                        new Thread(new Runnable() { public void run() {
+                            final String out = Shell.exec(shellCmd, 10000);
+                            runOnUiThread(new Runnable() { public void run() {
+                                if (out != null && (out.contains("Error") || out.contains("Exception") || out.contains("失败"))) {
+                                    toast("设置未成功：" + out.trim());
+                                } else {
+                                    toast("已停用华为桌面并绑定 ht 桌面，请按 Home 键验证");
+                                }
+                            }});
+                        }}).start();
+                    }
+                })
+                .setNeutralButton("复制 ADB 命令", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) { copyText(adbCmd); }
+                })
+                .setNegativeButton("打开系统设置", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int which) { openHomeSettingsRaw(); }
+                })
+                .show();
+    }
+
+    private void copyText(String s) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("ht-server", s));
+                toast("ADB 命令已复制");
+            }
+        } catch (Throwable t) { toast("复制失败，请手动记录命令"); }
+    }
+
+    /** 原「设置成系统桌面」入口：打开「主屏幕」选择页，低版本回退到 Home 选择器。 */
+    private void openHomeSettingsRaw() {
         try {
             Intent i = new Intent(android.provider.Settings.ACTION_HOME_SETTINGS);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
