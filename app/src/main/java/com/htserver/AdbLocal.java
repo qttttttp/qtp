@@ -47,6 +47,8 @@ public final class AdbLocal {
     // ------------------------------------------------------------ 可用性探测（带缓存）
 
     private static volatile long lastCheck = 0L;
+    /** v135: 是否已做过一次完整探测（避免每次 available 都去建连）。 */
+    private static volatile boolean everProbed = false;
     private static volatile boolean lastOk = false;
 
     // v124: 持久连接池（单连接复用）—— 旧实现每条命令都新建 TCP 并重做 RSA 握手，
@@ -123,23 +125,33 @@ public final class AdbLocal {
         long t = System.currentTimeMillis();
         if (t - lastCheck < 10000L) return lastOk;
         lastCheck = t;
-        if (shared != null && shared.alive()) { lastOk = true; return true; }
-        Socket s = null;
+        // v135: 绝对不要在这里 new Socket().connect() 再 close()。
+        //   那样 adbd 还没进 host 模式（未 CNXN 握手）就被断开，内核侧停在 CLOSE_WAIT，
+        //   每 10 秒漏一条，实测累积到 526 条把 Android 4.4 老 adbd 的连接队列塞满，
+        //   导致外部 adb（termux/proot）一 connect 就 offline、自身 AdbLocal 也超时。
+        //   这里只复用已有连接的状态，没有连接就返回上次探测结果（首次为 false，由真正 exec 去建）。
+        AdbLocal p = shared;
+        if (p != null && p.alive()) { lastOk = true; return true; }
+        if (everProbed) return lastOk;
+        // v135: 首次探测走一次完整 ADB 握手（CNXN），握手成功后连接直接留作 shared 复用，
+        //   绝不 close——裸 connect 后 close 正是 CLOSE_WAIT 泄漏的根源。
+        everProbed = true;
+        long left = 2500L;
         try {
-            s = new Socket();
-            s.connect(new InetSocketAddress("127.0.0.1", PORT), 1200);
-            lastOk = true;
+            AdbLocal q = connect((int) left);
+            q.startReader();
+            CONN_LOCK.lock();
+            try { if (shared == null) shared = q; else q.shutdown(); } finally { CONN_LOCK.unlock(); }
+            lastOk = shared != null && shared.alive();
         } catch (Throwable e) {
             lastOk = false;
-        } finally {
-            if (s != null) try { s.close(); } catch (Throwable ignored) {}
         }
         return lastOk;
     }
 
     /** 强制下次重新探测（例如 root 检测「重新检测」时）。 */
     public static void resetCache() {
-        lastCheck = 0L; lastOk = false;
+        lastCheck = 0L; lastOk = false; everProbed = false;
         CONN_LOCK.lock();
         try {
             AdbLocal p = shared;
@@ -389,6 +401,9 @@ public final class AdbLocal {
 
     private void shutdown() {
         dead = true;
+        // v135: 先 shutdownOutput 发 FIN 让 adbd 正常结束，再 close。
+        //   直接 close() 在 adbd 尚未处理完时会让本端停在 CLOSE_WAIT 累积泄漏。
+        try { sock.shutdownOutput(); } catch (Throwable ignored) {}
         try { sock.close(); } catch (Throwable ignored) {}
         if (!chans.isEmpty()) {
             for (Chan c : chans.values()) c.finish("ADB 连接已关闭");
