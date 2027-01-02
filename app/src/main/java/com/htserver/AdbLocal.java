@@ -45,8 +45,17 @@ public final class AdbLocal {
     // v124: 持久连接池（单连接复用）—— 旧实现每条命令都新建 TCP 并重做 RSA 握手，
     // 在 Android 4.4 的 adbd 上是单连接模型，频繁重连会把其它 adb 客户端挤掉，
     // 表现就是「更新 ht-server 后别的设备连不上 adb」+ 「htremote adb 很慢」。
-    private static final Object POOL_LOCK = new Object();
-    private static AdbLocal shared;
+    //
+    // v131: 改用带超时的 ReentrantLock + 严格总预算（deadline）：
+    //   - 旧版 synchronized(POOL_LOCK) 无超时：截图/长命令占着连接时，按键只能干等；
+    //   - 旧版失败后无条件重试 2 次、每次都给满 timeoutMs：一次卡顿最坏 2×9s=18s，
+    //     远超遥控端 5s 的 HTTP 读超时；而且超时重试可能把按键注入两次。
+    //   现在：等待锁计入预算；超时立即放弃（不重试）；只有“复用的旧连接失效且没收到任何响应”才重连试一次。
+    private static final java.util.concurrent.locks.ReentrantLock POOL_LOCK =
+            new java.util.concurrent.locks.ReentrantLock();
+    private static volatile AdbLocal shared;
+    /** 本次 runChannel 是否已收到过设备的响应包（用于区分“陈旧连接”与“已送达”）。 */
+    private volatile boolean sawPacket = false;
 
     private boolean alive() {
         try { return sock != null && sock.isConnected() && !sock.isClosed(); }
@@ -96,7 +105,8 @@ public final class AdbLocal {
     /** 强制下次重新探测（例如 root 检测「重新检测」时）。 */
     public static void resetCache() {
         lastCheck = 0L; lastOk = false;
-        synchronized (POOL_LOCK) { drop(shared); shared = null; }
+        POOL_LOCK.lock();
+        try { drop(shared); shared = null; } finally { POOL_LOCK.unlock(); }
     }
 
     // ------------------------------------------------------------ 连接/握手
@@ -138,48 +148,96 @@ public final class AdbLocal {
 
     // ------------------------------------------------------------ 命令执行
 
-    /** 执行一条 shell 命令，返回 UTF-8 文本（失败返回 null）。v124: 复用持久连接。 */
+    /** 执行一条 shell 命令，返回 UTF-8 文本（失败/超时返回 null）。v124: 复用持久连接；v131: 严格总预算。 */
     public static String exec(String cmd, long timeoutMs) {
-        synchronized (POOL_LOCK) {
-            int to = (int) Math.min(Math.max(timeoutMs, 4000), 15000); // v127: 握手超时抬到 4s
-            for (int tryN = 0; tryN < 2; tryN++) {
-                AdbLocal p = ensure(to);
-                if (p == null) return null;
-                try {
-                    byte[] b = p.runChannel("exec:" + cmd + "\0", (int) timeoutMs);
-                    return b == null ? null : new String(b, "UTF-8");
-                } catch (Throwable t) {
-                    drop(p);   // 连接断了：丢掉，下一轮重建
-                }
-            }
-            return null;
+        byte[] b = run(cmd, timeoutMs);
+        if (b == null) return null;
+        try {
+            return new String(b, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            return new String(b);
         }
     }
 
-    /** 执行 exec: 通道（二进制安全，用于 screencap -p）。v124: 复用持久连接。 */
+    /** 执行 exec: 通道（二进制安全，用于 screencap -p）。v124: 复用持久连接；v131: 严格总预算。 */
     public static byte[] execBytes(String cmd, long timeoutMs) {
-        synchronized (POOL_LOCK) {
-            int to = (int) Math.min(Math.max(timeoutMs, 4000), 15000); // v127: 握手超时抬到 4s
-            for (int tryN = 0; tryN < 2; tryN++) {
-                AdbLocal p = ensure(to);
-                if (p == null) return null;
+        return run(cmd, timeoutMs);
+    }
+
+    /**
+     * v131: 统一执行入口 —— 总耗时不超过 timeoutMs（含等待连接池、建连握手、通道读写）。
+     *   - 拿不到连接池（被别的长命令占用）且超预算 → 直接返回 null，不让调用方无限排队；
+     *   - SocketTimeoutException：不重试（命令可能已送达/卡住，重试=耗时翻倍 + 重复注入），丢弃连接让下一条用新连接；
+     *   - 其它异常：只有“复用旧连接 + 本次没收到任何响应包”才在剩余预算内重连试一次。
+     */
+    private static byte[] run(String cmd, long timeoutMs) {
+        if (timeoutMs < 200) timeoutMs = 200;
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        boolean locked;
+        try {
+            locked = POOL_LOCK.tryLock(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        if (!locked) return null;
+        try {
+            boolean reused = shared != null && shared.alive();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 80) return null;
+                AdbLocal p;
+                boolean fresh = false;
+                if (shared != null && shared.alive()) {
+                    p = shared;
+                } else {
+                    shared = null;
+                    p = ensure((int) Math.min(left, 3000)); // 握手最多 3s，且不超过剩余预算
+                    fresh = true;
+                    if (p == null) return null;
+                }
+                left = deadline - System.currentTimeMillis();
+                if (left <= 50) {
+                    if (fresh) drop(p);
+                    return null;
+                }
+                final long startAt = System.currentTimeMillis();
                 try {
-                    return p.runChannel("exec:" + cmd + "\0", (int) timeoutMs);
-                } catch (Throwable t) {
+                    byte[] r = p.runChannel("exec:" + cmd + "\0", deadline);
+                    long cost = System.currentTimeMillis() - startAt;
+                    if (cost > 1200) L.w("ADB 执行偏慢 " + cost + "ms: " + cmd);
+                    return r;
+                } catch (java.net.SocketTimeoutException te) {
+                    // 超时：不重试。丢掉连接，下一条命令重新握手拿干净连接（“一快一慢交替”就是在这恢复的）
                     drop(p);
+                    L.w("ADB 执行超时 " + (System.currentTimeMillis() - startAt) + "ms（已丢弃连接，下一条重建）: " + cmd);
+                    return null;
+                } catch (Throwable t) {
+                    boolean noResponse = !p.sawPacket;
+                    drop(p);
+                    L.w("ADB 执行失败(" + t.getClass().getSimpleName() + (noResponse ? "，无响应" : "，已收到响应") + "): " + cmd);
+                    // 新连接失败 / 已经收到过响应后失败：不重试，避免重复执行命令
+                    if (fresh || !reused || !noResponse) return null;
+                    reused = false; // 第二轮是新连接，再失败就直接返回
                 }
             }
             return null;
+        } finally {
+            POOL_LOCK.unlock();
         }
     }
 
-    private byte[] runChannel(String svc, int timeoutMs) throws Exception {
-        sock.setSoTimeout(Math.max(timeoutMs, 2000));
+    private byte[] runChannel(String svc, long deadline) throws Exception {
         int myId = localId++;
+        sawPacket = false;
         sendPkt("OPEN", myId, 0, svc.getBytes("UTF-8"));
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         while (true) {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 0) throw new java.net.SocketTimeoutException("exec 超时");
+            sock.setSoTimeout((int) Math.min(Integer.MAX_VALUE, left));
             String cmd = readCmd();
+            sawPacket = true;
             int a0 = readInt();
             int a1 = readInt();
             int len = readInt();

@@ -21,17 +21,26 @@ public final class Shell {
      * 旧版所有 exec 都用 static synchronized（Shell.class 单锁），而 root 截图 screencap
      * 最长可达 8 秒且持锁 —— 图片端口截图时，命令端口的音量/按键全部排队等待，
      * 表现为「连点几次音量后卡死 / 传输几次连不上」。拆成两把锁后互不饿死。
+     *
+     * v131: CMD_LOCK 改 ReentrantLock —— exec() 等锁也计入 timeoutMs 总预算（tryLock），
+     * 前一条卡住的命令最多把后一条拖到「自己的预算」而不是「前一条的剩余超时 + 自己的超时」。
      */
-    private static final Object CMD_LOCK = new Object();
+    private static final java.util.concurrent.locks.ReentrantLock CMD_LOCK =
+            new java.util.concurrent.locks.ReentrantLock();
     /** 截图专用锁：screencap 走这把，不占用短命令锁。 */
     private static final Object CAPTURE_LOCK = new Object();
 
     private Shell() {}
 
     /** 环境变化后重置检测结果（界面「重新检测」按钮调用）。 */
-    public static synchronized void resetRootCache() {
-        rootCache = null;
-        adbRootCache = false;   // v126
+    public static void resetRootCache() {
+        CMD_LOCK.lock();
+        try {
+            rootCache = null;
+            adbRootCache = false;   // v126
+        } finally {
+            CMD_LOCK.unlock();
+        }
     }
 
     /**
@@ -44,7 +53,8 @@ public final class Shell {
     public static boolean hasRoot() {
         Boolean c = rootCache;                 // volatile 读，命中即返回，避免每条命令都同步
         if (c != null) return c;
-        synchronized (CMD_LOCK) {
+        CMD_LOCK.lock();
+        try {
             if (rootCache != null) return rootCache;
             String out = probeRoot();
             rootCache = out.contains("uid=0");
@@ -62,6 +72,8 @@ public final class Shell {
             }
             if (rootCache) L.i("root 检测: 有 root (" + out.trim() + ")"); else L.i("root 检测: 无 root (" + out.trim() + ")");
             return rootCache;
+        } finally {
+            CMD_LOCK.unlock();
         }
     }
 
@@ -108,10 +120,24 @@ public final class Shell {
         }
     }
 
-    /** 公开执行入口：root 可用自动用 su，否则普通 sh。持短命令锁。 */
+    /** 公开执行入口：root 可用自动用 su，否则普通 sh。持短命令锁；v131: 等锁也计入 timeoutMs 总预算。 */
     public static String exec(String cmd, long timeoutMs) {
-        synchronized (CMD_LOCK) {
-            return execRaw(cmd, timeoutMs, true);
+        if (timeoutMs < 100) timeoutMs = 100;
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        boolean locked;
+        try {
+            locked = CMD_LOCK.tryLock(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return "[超时]";
+        }
+        if (!locked) return "[超时]"; // 排队已耗尽预算：直接按超时返回，不再执行（避免客户端先超时、服务端还补发一次）
+        try {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 20) return "[超时]";
+            return execRaw(cmd, left, true);
+        } finally {
+            CMD_LOCK.unlock();
         }
     }
 
@@ -134,8 +160,13 @@ public final class Shell {
         if (useRoot && adbEngine && AdbLocal.available() && (!hasRoot() || adbRootCache)) {
             String out = AdbLocal.exec(cmd + " 2>&1", timeoutMs);
             if (out != null) return out;
+            // v131: adbRootCache 表示 su 已经实测提不了权（setuid 失效，只有 adb shell 是 uid=0）。
+            // AdbLocal 失败后再回退 su 只会再白等一个 timeoutMs（旧版 9s+9s≈18s，遥控端 5s 早超时报「发送失败」），
+            // 还会把 su 的 "[超时]" 包成 "OK [超时]" 假装成功。这里直接如实返回失败。
+            if (adbRootCache) return "[ADB失败]";
         }
-        boolean su = useRoot && hasRoot();
+        // v131: adbRootCache 时永远不走 su（即使 hasRoot() 因 adbRootCache 为真）
+        boolean su = useRoot && hasRoot() && !adbRootCache;
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         // 合并 stderr 到 stdout，方便把权限错误显示到界面
         String full = inner + " 2>&1";
@@ -259,6 +290,8 @@ public final class Shell {
         if (adbEngine && AdbLocal.available() && (!hasRoot() || adbRootCache)) {
             byte[] ab = AdbLocal.execBytes(cmd, timeoutMs);
             if (ab != null && ab.length > 0) return ab;
+            // v131: adbRootCache 时 su 无效，不再回退（省掉一个白等的超时）
+            if (adbRootCache) return null;
         }
         boolean su = hasRoot() && !adbRootCache;
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;

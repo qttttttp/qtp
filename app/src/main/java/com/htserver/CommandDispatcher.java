@@ -351,7 +351,14 @@ public final class CommandDispatcher {
                 if (env.inputLongpress) cmd = "input keyevent --longpress " + kc;
                 else L.w("设备 input 不支持 --longpress，长按已退化为普通按键");
             }
-            return ok(Shell.exec(cmd, 9000));
+            // v131: 按键超时预算 4s —— 必须明显小于遥控端 5s 的 HTTP 读超时（旧版 v129 给到 9s，
+            // 服务端一卡客户端必先报「发送失败」；且失败返回 "[超时]" 会被 ok() 包成 "OK [超时]" 骗过客户端）。
+            String out = Shell.exec(cmd, 4000);
+            if (out == null) return "ERR: 按键超时（4 秒无响应，已重置通道，请再按一次）";
+            String t = out.trim();
+            if (t.startsWith("[超时]") || t.startsWith("[执行失败]") || t.startsWith("[ADB失败]"))
+                return "ERR: 按键未送达（" + t + "）";
+            return ok(t);
         }
         if (useRoot() && !env.canKey()) {
             return "ERR: 已选 root 模式但 input keyevent 不可用，请切换引擎模式为「自动/无障碍」";
@@ -1013,6 +1020,11 @@ public final class CommandDispatcher {
 
     private static String ok(String out) {
         String t = out == null ? "" : out.trim();
+        // v131: Shell 层的失败标记（超时/执行失败/ADB失败）一律按错误返回，
+        // 不能再包成 "OK [超时]" 让客户端误以为成功
+        if (t.startsWith("[超时]") || t.startsWith("[执行失败]") || t.startsWith("[ADB失败]")) {
+            return "ERR: " + t;
+        }
         String low = t.toLowerCase(java.util.Locale.US);
         if (low.contains("permission denied") || low.contains("not permitted")
                 || low.contains(" error") || low.startsWith("error")) {

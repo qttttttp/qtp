@@ -24,6 +24,10 @@ public final class ChargeBoot {
     /** 主线程界面用的缓存值：界面每秒 refresh 一次，不能每秒都去 exec 一条 shell。 */
     private static volatile Boolean cache = null;
     private static volatile boolean loading = false;
+    private static volatile long lastReloadAt = 0L;
+    /** v131: 界面 refresh 每秒都会调 reloadAsync —— 距上次读取不足 30 秒且已有缓存时直接跳过，
+     *  避免每秒起线程、每秒往 Shell/ADB 连接上塞一条命令（和按键抢同一把锁、同一条连接）。 */
+    private static final long RELOAD_MIN_MS = 30000L;
 
     /** 缓存值（还没读过时为 false）。 */
     public static boolean cachedOn() {
@@ -33,8 +37,16 @@ public final class ChargeBoot {
 
     /** 异步重新读取真实状态（后台线程，不阻塞主线程）。 */
     public static void reloadAsync() {
+        reloadAsync(false);
+    }
+
+    /** v131: force=true 时忽略节流（仅在明确需要立即刷新状态时用）。 */
+    public static void reloadAsync(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && cache != null && now - lastReloadAt < RELOAD_MIN_MS) return;
         if (loading) return;
         loading = true;
+        lastReloadAt = now;
         new Thread(new Runnable() {
             public void run() {
                 try { cache = isOn(); } catch (Throwable ignored) {}
@@ -43,8 +55,23 @@ public final class ChargeBoot {
         }, "ht-chargeboot").start();
     }
 
-    /** 当前是否已开启。以 build.prop 为准（不看运行时属性，因为它在本次开机后可被 setprop 误导）。 */
+    /** 当前是否已开启。以 build.prop 为准（不看运行时属性，因为它在本次开机后可被 setprop 误导）。
+     *  v131: 优先直接读 /system/build.prop（0644 世界可读，纯 Java 读取，免 shell/ADB 通道）；读不到再回退 Shell.exec。 */
     public static boolean isOn() {
+        try {
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.FileInputStream(BUILD_PROP), "UTF-8"));
+            try {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String s = line.trim();
+                    if (s.startsWith(PROP + "=")) return "true".equals(s.substring(PROP.length() + 1).trim());
+                }
+                return false;
+            } finally {
+                try { br.close(); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
         try {
             String out = Shell.exec("grep -c '^" + PROP + "=true' " + BUILD_PROP, 3000);
             return out != null && out.trim().startsWith("1");
