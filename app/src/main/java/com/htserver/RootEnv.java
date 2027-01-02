@@ -22,7 +22,6 @@ public final class RootEnv {
     public boolean screencap = false;
     public boolean sendevent = false;
     public String touchDevice = null;
-    public String keyDevice = null;
     public boolean adbLocal = false;      // v90: 本地 ADB 引擎（127.0.0.1:5555）是否可用
     public boolean a11y = false;          // 无障碍服务是否已开启（系统勾选）
     public boolean a11yConnected = false; // 无障碍服务是否已连接（进程在跑）
@@ -51,7 +50,6 @@ public final class RootEnv {
         String se = Shell.exec("sendevent", 3000).toLowerCase(Locale.US);
         sendevent = se.contains("sendevent") || se.contains("usage");
         touchDevice = findTouchDevice();
-        keyDevice = findKeyDevice();
         a11yConnected = HtAccessibility.isReady();
         // 优先读系统设置里的真实勾选状态；读不到再用服务连接状态兜底
         a11y = ctx != null ? HtAccessibility.isEnabled(ctx) : a11yConnected;
@@ -67,8 +65,7 @@ public final class RootEnv {
                 + " keyevent=" + inputKeyevent + " tap=" + inputTap
                 + " swipe=" + inputSwipe + " text=" + inputText
                 + " longpress=" + inputLongpress + " screencap=" + screencap
-                + " sendevent=" + sendevent + " dev=" + touchDevice
-                + " keydev=" + keyDevice);
+                + " sendevent=" + sendevent + " dev=" + touchDevice);
     }
 
     /** v90: 是否有特权 shell 通道 —— root（su）或本地 ADB 引擎（127.0.0.1:5555，shell 身份）。 */
@@ -78,7 +75,7 @@ public final class RootEnv {
 
     /** 是否具备模拟按键能力（root 或本地 ADB + input keyevent）。 */
     public boolean canKey() {
-        return hasShell() && (inputKeyevent || (sendevent && keyDevice != null));
+        return hasShell() && inputKeyevent;
     }
 
     public boolean canTap() {
@@ -132,39 +129,4 @@ public final class RootEnv {
         }
     }
 
-    /**
-     * v128: 从 /proc/bus/input/devices 找键盘/遥控器事件节点。
-     * 名字含 keypad/keys/keyboard/remote/gpio 的设备，取其 eventX 节点。
-     */
-    private static String findKeyDevice() {
-        BufferedReader br = null;
-        try {
-            br = new BufferedReader(new FileReader("/proc/bus/input/devices"));
-            String line, name = "", fallback = "";
-            Pattern ev = Pattern.compile("event(\\d+)");
-            while ((line = br.readLine()) != null) {
-                if (line.startsWith("N:")) {
-                    name = line.substring(line.indexOf('"') + 1);
-                    int end = name.lastIndexOf('"');
-                    if (end > 0) name = name.substring(0, end);
-                } else if (line.startsWith("H:")) {
-                    Matcher m = ev.matcher(line);
-                    if (!m.find()) continue;
-                    String dev = "/dev/input/event" + m.group(1);
-                    String n = name.toLowerCase(Locale.US);
-                    if (n.contains("keypad") || n.contains("keyboard") || n.contains("keys") || n.contains("remote") || n.contains("gpio_key")) {
-                        return dev;
-                    }
-                    if (n.contains("key")) fallback = dev;
-                }
-            }
-            return fallback.isEmpty() ? null : fallback;
-        } catch (Throwable t) {
-            return null;
-        } finally {
-            if (br != null) {
-                try { br.close(); } catch (Exception ignored) {}
-            }
-        }
-    }
 }

@@ -343,11 +343,9 @@ public final class CommandDispatcher {
         if (kc < 0) return "ERR: 未知按键 " + arg;
 
         if (useRoot() && env.canKey()) {
-            // v128: 有 sendevent 键盘节点时优先直写 /dev/input/eventX，
-            // 绕开 Android 4.4 input keyevent 现起 Dalvik 的 2~5 秒延迟。
-            if (env.sendevent && env.keyDevice != null) {
-                return ok(touch.sendKey(kc, KeyMap.isLong(arg)));
-            }
+            // v129: 回退 sendevent。Amlogic 盒子（S905）sendevent 直写 /dev/input/event
+            // 不产生真实输入事件（getevent 抓不到、电视端无反应），input keyevent 走
+            // InputManager.injectInputEvent 才是真正生效的路径。
             String cmd = "input keyevent " + kc;
             if (KeyMap.isLong(arg)) {
                 if (env.inputLongpress) cmd = "input keyevent --longpress " + kc;
