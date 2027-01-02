@@ -97,11 +97,55 @@ public final class TouchInjector {
         return "OK(sendevent)";
     }
 
-    private static void sleep(int ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
+
+    /**
+     * v128: 按键注入，优先 sendevent 直写 /dev/input/eventX（绕开 input 现起 Dalvik 的延迟）。
+     * Android keycode → Linux keycode 映射，未命中表则回退 input keyevent。
+     */
+    public String sendKey(int androidKeyCode, boolean longpress) {
+        if ((env.root || env.adbLocal) && env.sendevent && env.keyDevice != null) {
+            int linux = linuxKey(androidKeyCode);
+            if (linux > 0) {
+                String dev = env.keyDevice;
+                // 按键事件序列：EV_KEY(0001) code value=1 → value=0
+                String down = "sendevent " + dev + " 1 " + linux + " 1; sendevent " + dev + " 0 0 0";
+                String up = "sendevent " + dev + " 1 " + linux + " 0; sendevent " + dev + " 0 0 0";
+                Shell.exec(down, 3000);
+                if (longpress) sleep(600);
+                Shell.exec(up, 3000);
+                return "OK(sendevent key=" + linux + ")";
+            }
+        }
+        // 回退：input keyevent（可能较慢）
+        String cmd = "input keyevent " + androidKeyCode;
+        if (longpress && env.inputLongpress) cmd = "input keyevent --longpress " + androidKeyCode;
+        return ok(Shell.exec(cmd, 9000));
+    }
+
+    /** Android Framework KeyEvent keycode → Linux input KEY_* 值（常用导航/媒体键）。 */
+    private static int linuxKey(int kc) {
+        switch (kc) {
+            case 19: return 103; // DPAD_UP   KEY_UP
+            case 20: return 108; // DPAD_DOWN KEY_DOWN
+            case 21: return 105; // DPAD_LEFT KEY_LEFT
+            case 22: return 106; // DPAD_RIGHT KEY_RIGHT
+            case 23: return 28;  // DPAD_CENTER KEY_ENTER
+            case 4:  return 115; // KEYCODE_VOLUME_UP KEY_VOLUMEUP
+            case 5:  return 114; // KEYCODE_VOLUME_DOWN KEY_VOLUMEDOWN
+            case 26: return 113; // KEYCODE_POWER KEY_POWER
+            case 62: return 128; // KEYCODE_MENU KEY_MENU
+            case 66: return 28;  // KEYCODE_ENTER KEY_ENTER
+            case 67: return 158; // KEYCODE_BACK KEY_BACK
+            case 82: return 128; // KEYCODE_MENU(键) KEY_MENU
+            case 126: return 116;// KEYCODE_MEDIA_PLAY_PAUSE KEY_PLAYPAUSE
+            case 127: return 129;// KEYCODE_MEDIA_STOP KEY_STOP
+            case 125: return 115;// KEYCODE_MEDIA_NEXT KEY_NEXTSONG
+            case 124: return 114;// KEYCODE_MEDIA_PREVIOUS KEY_PREVIOUSSONG
+            default:
+            // 数字键 0-9
+            if (kc >= 7 && kc <= 16) return 7 + (kc - 7); // KEY_0..KEY_9 = 7..16
+            return -1;
         }
     }
+
 }

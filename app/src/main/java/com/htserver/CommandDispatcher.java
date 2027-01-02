@@ -343,12 +343,17 @@ public final class CommandDispatcher {
         if (kc < 0) return "ERR: 未知按键 " + arg;
 
         if (useRoot() && env.canKey()) {
+            // v128: 有 sendevent 键盘节点时优先直写 /dev/input/eventX，
+            // 绕开 Android 4.4 input keyevent 现起 Dalvik 的 2~5 秒延迟。
+            if (env.sendevent && env.keyDevice != null) {
+                return ok(touch.sendKey(kc, KeyMap.isLong(arg)));
+            }
             String cmd = "input keyevent " + kc;
             if (KeyMap.isLong(arg)) {
                 if (env.inputLongpress) cmd = "input keyevent --longpress " + kc;
                 else L.w("设备 input 不支持 --longpress，长按已退化为普通按键");
             }
-            return ok(Shell.exec(cmd, 4000));
+            return ok(Shell.exec(cmd, 9000));
         }
         if (useRoot() && !env.canKey()) {
             return "ERR: 已选 root 模式但 input keyevent 不可用，请切换引擎模式为「自动/无障碍」";
