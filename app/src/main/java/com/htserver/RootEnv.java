@@ -56,7 +56,7 @@ public final class RootEnv {
         projection = CaptureManager.authorized();
 
         L.i("能力: api=" + android.os.Build.VERSION.SDK_INT
-                + " root=" + root + " adbLocal=" + adbLocal
+                + " root=" + root + " rootMode=" + Shell.rootMode() + " adbLocal=" + adbLocal
                 + " a11y(系统勾选)=" + a11y + " a11y(已连接)=" + a11yConnected
                 // a11y截图需 API 30+；此处只看系统是否支持（服务可能在本次启动后才连上，
                 // 实际截图时会实时判断 HtAccessibility.canShot()）

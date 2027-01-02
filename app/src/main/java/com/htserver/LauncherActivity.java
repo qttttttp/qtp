@@ -109,16 +109,13 @@ public class LauncherActivity extends Activity {
     // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
     /** v74: 豆瓣「按最近更新」三个分类：0=电影、1=电视剧、2=动漫。
      *  大图标按 电影1 / 电视剧1 / 动漫1 / 电影2 / 电视剧2 / 动漫2 … 依次循环取图。 */
-    // v132: 海报来源修正 —— 旧版出现的「桌面海报和豆瓣/B站现在的内容完全不同」根因：
-    //   1) 4.4 走的 B 站 ranking/v2?rid=23|11|1 榜单接口数据早已停更（实测 rid=23/11 冻结在 2020-10，
-    //      rid=1 冻结在 2025-04），下载到的全是几年前的老图；改用仍实时更新的 newlist（返回当天投稿）；
-    //   2) 高版本豆瓣第三类 movie&tag=动画 返回千与千寻等老片，换成 movie&tag=最新（当前新片），
-    //      三类均为实时更新：电影·热门 / 电视剧·国产剧 / 电影·最新；
-    //   3) 缓存原来永不过期，加 3 天有效期 + 版本号升到 132，旧图自动作废重拉。
+    // v133: 第三类改回动漫 —— 豆瓣 type=movie&tag=动画 只返回千与千寻等老片；
+    //   实测 type=tv&tag=日本动画 返回当季新番（异国日记 / JOJO 飙马野郎 / 药屋少女 第三季 …），
+    //   封面正常 200 可下载。三类均为实时：电影·热门 / 电视剧·国产剧 / 动漫·日本动画（当季新番）。
     static final String[] POSTER_URLS = {
             "https://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=20&page_start=0", // 电影·热门
             "https://movie.douban.com/j/search_subjects?type=tv&tag=%E5%9B%BD%E4%BA%A7%E5%89%A7&page_limit=20&page_start=0", // 电视剧·国产剧
-            "https://movie.douban.com/j/search_subjects?type=movie&tag=%E6%9C%80%E6%96%B0&page_limit=20&page_start=0" // 电影·最新
+            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E6%97%A5%E6%9C%AC%E5%8A%A8%E7%94%BB&page_limit=20&page_start=0" // 动漫·当季新番（日本动画）
     };
     static final String[] POSTER_KEYS = { "\"cover\":\"", "\"cover\":\"", "\"cover\":\"" };
     /** v132: Android 4.4(API19) TLS 栈握不上豆瓣，改走 B 站 HTTP 明文「最新投稿」接口（实时更新）。
@@ -143,7 +140,7 @@ public class LauncherActivity extends Activity {
     };
     /** v132: 海报缓存有效期 3 天，过期自动重拉，长期跟随豆瓣/B站当前内容。 */
     static final long POSTER_TTL_MS = 3L * 24 * 3600 * 1000L;
-    static final int POSTER_VER = 132;
+    static final int POSTER_VER = 133;   // v133: 第三类切换为动漫·当季新番，旧缓存作废重拉
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
     Thread posterThread;

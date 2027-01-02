@@ -12,8 +12,15 @@ import java.util.concurrent.TimeUnit;
  */
 public final class Shell {
     private static volatile Boolean rootCache = null;
-    /** v126: su 提不了权但本地 adb shell 是 uid=0 时置真——命令提权走 AdbLocal 不走 su。 */
+    /** v126: 本地 adb shell 本身就是 uid=0 —— 命令提权走 AdbLocal 直接执行，不走 su。 */
     private static volatile boolean adbRootCache = false;
+    /**
+     * v134: 本地 su 提不了权（只对 adb/shell 身份放行，App 自身 UID 调用被拒）但「本地 ADB 通道里 su 可用」。
+     * 这是 4.4 设备常见形态：ht-server 自己 sh -c su 失败 → 以前永远判「无 root」。
+     * 现在探测到后，提权命令统一走 AdbLocal 执行 su -c '...'（adbSuPath 记住 adb 端可用的 su 路径）。
+     */
+    private static volatile boolean adbSuCache = false;
+    private static volatile String adbSuPath = null;
     /** 探测到的 su 绝对路径（Magisk 常只在 /sbin/su，/system/bin/su 不存在）。 */
     private static volatile String suPath = null;
     /**
@@ -38,9 +45,19 @@ public final class Shell {
         try {
             rootCache = null;
             adbRootCache = false;   // v126
+            adbSuCache = false;     // v134
+            adbSuPath = null;
         } finally {
             CMD_LOCK.unlock();
         }
+    }
+
+    /** 当前 root 来源：local-su / adb-root（adb shell 即 uid=0）/ adb-su（adb 通道内 su）/ none。 */
+    public static String rootMode() {
+        if (!hasRoot()) return "none";
+        if (adbRootCache) return "adb-root";
+        if (adbSuCache) return "adb-su";
+        return "local-su";
     }
 
     /**
@@ -58,23 +75,74 @@ public final class Shell {
             if (rootCache != null) return rootCache;
             String out = probeRoot();
             rootCache = out.contains("uid=0");
-            // v126: su 提不了权但本地 adb shell 就是 uid=0 的盒子（/system nosuid 且 App 继承
-            // zygote 的 ro,nosuid 挂载命名空间，setuid 位对 App 无效）：此时 adb shell 已经能当 root 用。
-            if (!rootCache && adbEngine && AdbLocal.available()) {
+            if (rootCache) {
+                L.i("root 检测: 有 root（本地 su，输出 " + out.trim() + "）");
+            } else if (adbEngine && AdbLocal.available()) {
+                // v126: 本地 su 无效，但本地 adb shell 本身已是 uid=0（如 /system nosuid 的盒子）
                 try {
-                    String who = AdbLocal.exec("id", 3000);
+                    String who = AdbLocal.exec("id", 2500);
                     if (who != null && who.indexOf("uid=0") >= 0) {
                         rootCache = true;
-                        adbRootCache = true;   // v126: 提权走 AdbLocal，不走 su
-                        L.i("root 检测: su 无效，本地 adb 引擎为 uid=0，按有 root 处理: " + who.trim());
+                        adbRootCache = true;
+                        L.i("root 检测: 本地 su 无效，本地 ADB 通道即 uid=0，按有 root 处理: " + who.trim());
                     }
                 } catch (Throwable ignored) {}
+                // v134: 本地 su 被拒，但通过本地 ADB 通道执行 su 能提权（4.4 设备常见：su 只对 shell 放行）
+                if (!rootCache) {
+                    try {
+                        String p = probeAdbSu();
+                        if (p != null) {
+                            rootCache = true;
+                            adbSuCache = true;
+                            L.i("root 检测: 有 root（本地 su 不可用，改走本地 ADB 通道内 su: " + p + "）");
+                        }
+                    } catch (Throwable ignored) {}
+                }
             }
-            if (rootCache) L.i("root 检测: 有 root (" + out.trim() + ")"); else L.i("root 检测: 无 root (" + out.trim() + ")");
+            if (!rootCache) {
+                L.i("root 检测: 无 root（本地 su: " + out.trim()
+                        + (adbEngine && AdbLocal.available() ? "；本地 ADB 通道内 su 也不可用" : "；本地 ADB 通道不可用")
+                        + "；若刚在电视上允许过 su / ADB 授权弹窗，请点界面「重新检测」）");
+            }
             return rootCache;
         } finally {
             CMD_LOCK.unlock();
         }
+    }
+
+    /**
+     * v134: 在本地 ADB 通道里找可用的 su 并实测提权（su -c id 输出含 uid=0）。
+     * 只走 AdbLocal，不碰本地 su；成功返回 adb 端 su 路径并记入 adbSuPath，失败返回 null。
+     */
+    private static String probeAdbSu() {
+        // 先用 which su 定位（adb shell 的 PATH 与 App 不同）
+        try {
+            String w = AdbLocal.exec("which su 2>/dev/null", 1800);
+            if (w != null) {
+                String p = w.trim().split("\\s+")[0];
+                if (p.startsWith("/") && adbSuOk(p)) return p;
+            }
+        } catch (Throwable ignored) {}
+        String[] cand = {"/system/xbin/su", "/system/bin/su", "/sbin/su", "su"};
+        for (String s : cand) {
+            if (adbSuOk(s)) return s;
+        }
+        return null;
+    }
+
+    private static boolean adbSuOk(String path) {
+        String out = AdbLocal.exec(shQuote(path) + " -c id", 1800);
+        if (out != null && out.indexOf("uid=0") >= 0) {
+            adbSuPath = path;
+            return true;
+        }
+        return false;
+    }
+
+    /** v134: 把命令包成 adb 通道内的 su 提权形式；stdout/stderr 合并由调用方决定。 */
+    private static String adbSuWrap(String cmd) {
+        String su = adbSuPath == null ? "su" : adbSuPath;
+        return shQuote(su) + " -c " + shQuote(cmd);
     }
 
     /** 探测 su 可用性：只用绝对路径/which 定位 su，绝不回调 hasRoot()，避免递归。 */
@@ -172,16 +240,19 @@ public final class Shell {
     private static String execRaw(String cmd, long timeoutMs, boolean useRoot) {
         // v90: 本地 ADB 优先（比 root 更通用：nosuid 的盒子 root 无效，adb shell 是 uid 2000 有余权）
         // v126: adbRootCache（adb shell 即 uid=0）时也必须走 AdbLocal，不能走 su（su 提不了权）
-        if (useRoot && adbEngine && AdbLocal.available() && (!hasRoot() || adbRootCache)) {
-            String out = AdbLocal.exec(cmd + " 2>&1", timeoutMs);
+        // v134: adbSuCache（本地 su 被拒、adb 通道内 su 可用）时经 AdbLocal 执行 su -c '...'
+        if (useRoot && adbEngine && AdbLocal.available()
+                && (!hasRoot() || adbRootCache || adbSuCache)) {
+            String acmd = adbSuCache ? adbSuWrap(cmd + " 2>&1") : (cmd + " 2>&1");
+            String out = AdbLocal.exec(acmd, timeoutMs);
             if (out != null) return out;
-            // v131: adbRootCache 表示 su 已经实测提不了权（setuid 失效，只有 adb shell 是 uid=0）。
-            // AdbLocal 失败后再回退 su 只会再白等一个 timeoutMs（旧版 9s+9s≈18s，遥控端 5s 早超时报「发送失败」），
+            // v131: adbRootCache / adbSuCache 表示本地 su 已实测不可用（setuid 失效或只对 shell 放行）。
+            // AdbLocal 失败后再回退本地 su 只会再白等一个 timeoutMs（旧版 9s+9s≈18s，遥控端 5s 早超时报「发送失败」），
             // 还会把 su 的 "[超时]" 包成 "OK [超时]" 假装成功。这里直接如实返回失败。
-            if (adbRootCache) return "[ADB失败]";
+            if (adbRootCache || adbSuCache) return "[ADB失败]";
         }
-        // v131: adbRootCache 时永远不走 su（即使 hasRoot() 因 adbRootCache 为真）
-        boolean su = useRoot && hasRoot() && !adbRootCache;
+        // v131: adbRootCache / v134: adbSuCache 时永远不走本地 su
+        boolean su = useRoot && hasRoot() && !adbRootCache && !adbSuCache;
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         // 合并 stderr 到 stdout，方便把权限错误显示到界面
         String full = inner + " 2>&1";
@@ -302,13 +373,16 @@ public final class Shell {
         synchronized (CAPTURE_LOCK) {
         // v90: 本地 ADB 引擎优先（exec: 通道，二进制安全）
         // v126: adbRootCache 时也走 AdbLocal（su 提不了权）
-        if (adbEngine && AdbLocal.available() && (!hasRoot() || adbRootCache)) {
-            byte[] ab = AdbLocal.execBytes(cmd, timeoutMs);
+        // v134: adbSuCache 时经 AdbLocal 执行 su -c '...'
+        if (adbEngine && AdbLocal.available()
+                && (!hasRoot() || adbRootCache || adbSuCache)) {
+            String acmd = adbSuCache ? adbSuWrap(cmd) : cmd;
+            byte[] ab = AdbLocal.execBytes(acmd, timeoutMs);
             if (ab != null && ab.length > 0) return ab;
-            // v131: adbRootCache 时 su 无效，不再回退（省掉一个白等的超时）
-            if (adbRootCache) return null;
+            // v131: adbRootCache / v134: adbSuCache 时本地 su 不可用，不再回退（省掉一个白等的超时）
+            if (adbRootCache || adbSuCache) return null;
         }
-        boolean su = hasRoot() && !adbRootCache;
+        boolean su = hasRoot() && !adbRootCache && !adbSuCache;
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         String full = inner;
         Process p = null;
