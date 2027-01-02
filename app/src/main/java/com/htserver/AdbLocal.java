@@ -146,7 +146,7 @@ public final class AdbLocal {
                 AdbLocal p = ensure(to);
                 if (p == null) return null;
                 try {
-                    byte[] b = p.runChannel("shell:" + cmd + "\0", (int) timeoutMs);
+                    byte[] b = p.runChannel("exec:" + cmd + "\0", (int) timeoutMs);
                     return b == null ? null : new String(b, "UTF-8");
                 } catch (Throwable t) {
                     drop(p);   // 连接断了：丢掉，下一轮重建
