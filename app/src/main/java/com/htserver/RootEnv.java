@@ -144,8 +144,8 @@ public final class RootEnv {
             Pattern ev = Pattern.compile("event(\\d+)");
             while ((line = br.readLine()) != null) {
                 if (line.startsWith("N:")) {
-                    name = line.substring(line.indexOf(') + 1);
-                    int end = name.lastIndexOf(');
+                    name = line.substring(line.indexOf('"') + 1);
+                    int end = name.lastIndexOf('"');
                     if (end > 0) name = name.substring(0, end);
                 } else if (line.startsWith("H:")) {
                     Matcher m = ev.matcher(line);
