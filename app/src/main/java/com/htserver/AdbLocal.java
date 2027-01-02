@@ -71,17 +71,26 @@ public final class AdbLocal {
         return shared;
     }
 
-    /** 本地 5555 是否可达（adbd 在监听）。每 10 秒最多探测一次。 */
+    /** 本地 5555 是否可达（adbd 在监听）。每 10 秒最多探测一次。
+     *  v127: 只做轻量 TCP 探测（不握手）——之前改成完整握手超时 600ms，
+     *  Android 4.4 盒子握手慢，探测失败 → env.adbLocal=false → 命令报「无可用按键引擎」。
+     *  真正握手放到 exec() 里做，并给足超时。 */
     public static boolean available() {
         long t = System.currentTimeMillis();
         if (t - lastCheck < 10000L) return lastOk;
         lastCheck = t;
-        synchronized (POOL_LOCK) {
-            if (shared != null && shared.alive()) { lastOk = true; return true; }
-            AdbLocal p = ensure(600);
-            lastOk = (p != null);
-            return lastOk;
+        if (shared != null && shared.alive()) { lastOk = true; return true; }
+        Socket s = null;
+        try {
+            s = new Socket();
+            s.connect(new InetSocketAddress("127.0.0.1", PORT), 1200);
+            lastOk = true;
+        } catch (Throwable e) {
+            lastOk = false;
+        } finally {
+            if (s != null) try { s.close(); } catch (Throwable ignored) {}
         }
+        return lastOk;
     }
 
     /** 强制下次重新探测（例如 root 检测「重新检测」时）。 */
@@ -132,7 +141,7 @@ public final class AdbLocal {
     /** 执行一条 shell 命令，返回 UTF-8 文本（失败返回 null）。v124: 复用持久连接。 */
     public static String exec(String cmd, long timeoutMs) {
         synchronized (POOL_LOCK) {
-            int to = (int) Math.min(Math.max(timeoutMs, 2000), 15000);
+            int to = (int) Math.min(Math.max(timeoutMs, 4000), 15000); // v127: 握手超时抬到 4s
             for (int tryN = 0; tryN < 2; tryN++) {
                 AdbLocal p = ensure(to);
                 if (p == null) return null;
@@ -150,7 +159,7 @@ public final class AdbLocal {
     /** 执行 exec: 通道（二进制安全，用于 screencap -p）。v124: 复用持久连接。 */
     public static byte[] execBytes(String cmd, long timeoutMs) {
         synchronized (POOL_LOCK) {
-            int to = (int) Math.min(Math.max(timeoutMs, 2000), 15000);
+            int to = (int) Math.min(Math.max(timeoutMs, 4000), 15000); // v127: 握手超时抬到 4s
             for (int tryN = 0; tryN < 2; tryN++) {
                 AdbLocal p = ensure(to);
                 if (p == null) return null;

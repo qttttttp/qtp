@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class Shell {
     private static volatile Boolean rootCache = null;
+    /** v126: su 提不了权但本地 adb shell 是 uid=0 时置真——命令提权走 AdbLocal 不走 su。 */
+    private static volatile boolean adbRootCache = false;
     /** 探测到的 su 绝对路径（Magisk 常只在 /sbin/su，/system/bin/su 不存在）。 */
     private static volatile String suPath = null;
     /**
@@ -29,6 +31,7 @@ public final class Shell {
     /** 环境变化后重置检测结果（界面「重新检测」按钮调用）。 */
     public static synchronized void resetRootCache() {
         rootCache = null;
+        adbRootCache = false;   // v126
     }
 
     /**
@@ -45,6 +48,18 @@ public final class Shell {
             if (rootCache != null) return rootCache;
             String out = probeRoot();
             rootCache = out.contains("uid=0");
+            // v126: su 提不了权但本地 adb shell 就是 uid=0 的盒子（/system nosuid 且 App 继承
+            // zygote 的 ro,nosuid 挂载命名空间，setuid 位对 App 无效）：此时 adb shell 已经能当 root 用。
+            if (!rootCache && adbEngine && AdbLocal.available()) {
+                try {
+                    String who = AdbLocal.exec("id", 3000);
+                    if (who != null && who.indexOf("uid=0") >= 0) {
+                        rootCache = true;
+                        adbRootCache = true;   // v126: 提权走 AdbLocal，不走 su
+                        L.i("root 检测: su 无效，本地 adb 引擎为 uid=0，按有 root 处理: " + who.trim());
+                    }
+                } catch (Throwable ignored) {}
+            }
             if (rootCache) L.i("root 检测: 有 root (" + out.trim() + ")"); else L.i("root 检测: 无 root (" + out.trim() + ")");
             return rootCache;
         }
@@ -115,7 +130,8 @@ public final class Shell {
 
     private static String execRaw(String cmd, long timeoutMs, boolean useRoot) {
         // v90: 本地 ADB 优先（比 root 更通用：nosuid 的盒子 root 无效，adb shell 是 uid 2000 有余权）
-        if (useRoot && adbEngine && !hasRoot() && AdbLocal.available()) {
+        // v126: adbRootCache（adb shell 即 uid=0）时也必须走 AdbLocal，不能走 su（su 提不了权）
+        if (useRoot && adbEngine && AdbLocal.available() && (!hasRoot() || adbRootCache)) {
             String out = AdbLocal.exec(cmd + " 2>&1", timeoutMs);
             if (out != null) return out;
         }
@@ -239,11 +255,12 @@ public final class Shell {
         // 否则图片端口截图期间命令端口的音量/按键全部饿死。
         synchronized (CAPTURE_LOCK) {
         // v90: 本地 ADB 引擎优先（exec: 通道，二进制安全）
-        if (adbEngine && !hasRoot() && AdbLocal.available()) {
+        // v126: adbRootCache 时也走 AdbLocal（su 提不了权）
+        if (adbEngine && AdbLocal.available() && (!hasRoot() || adbRootCache)) {
             byte[] ab = AdbLocal.execBytes(cmd, timeoutMs);
             if (ab != null && ab.length > 0) return ab;
         }
-        boolean su = hasRoot();
+        boolean su = hasRoot() && !adbRootCache;
         String inner = su ? (shQuote(suPath == null ? "su" : suPath) + " -c " + shQuote(cmd)) : cmd;
         String full = inner;
         Process p = null;
