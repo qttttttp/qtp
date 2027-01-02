@@ -622,7 +622,8 @@ public final class CommandDispatcher {
             try {
                 String cmd = "screencap -p '" + out.getAbsolutePath() + "'";
                 int scTimeout = (env != null && (env.screencap || env.hasShell())) ? 8000 : 1500;
-                String r = Shell.exec(cmd, scTimeout);
+                // v132: 走截图锁（CAPTURE_LOCK），不再占短命令锁 CMD_LOCK —— 截图期间按键/点击不排队
+                String r = Shell.execCapture(cmd, scTimeout);
                 if (out.exists() && out.length() > 64) {
                     L.i("截图完成(screencap 本地进程): " + out.getName());
                     return "OK " + stamp;

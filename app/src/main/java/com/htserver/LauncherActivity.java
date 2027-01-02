@@ -109,28 +109,41 @@ public class LauncherActivity extends Activity {
     // v64: 网络影视海报（B 站榜单：电影 / 国内电视剧 / 国创动漫）依次做无自定义背景的大图标底图
     /** v74: 豆瓣「按最近更新」三个分类：0=电影、1=电视剧、2=动漫。
      *  大图标按 电影1 / 电视剧1 / 动漫1 / 电影2 / 电视剧2 / 动漫2 … 依次循环取图。 */
-    // v85b: 豆瓣 /j/search_subjects 接口（HTTP 直连可用，老安卓 4.4 TLS 也不受影响）
-    // 1=电影热门 2=国产剧 3=动画电影（原 new_search_subjects 的「动漫」标签已无数据）
+    // v132: 海报来源修正 —— 旧版出现的「桌面海报和豆瓣/B站现在的内容完全不同」根因：
+    //   1) 4.4 走的 B 站 ranking/v2?rid=23|11|1 榜单接口数据早已停更（实测 rid=23/11 冻结在 2020-10，
+    //      rid=1 冻结在 2025-04），下载到的全是几年前的老图；改用仍实时更新的 newlist（返回当天投稿）；
+    //   2) 高版本豆瓣第三类 movie&tag=动画 返回千与千寻等老片，换成 movie&tag=最新（当前新片），
+    //      三类均为实时更新：电影·热门 / 电视剧·国产剧 / 电影·最新；
+    //   3) 缓存原来永不过期，加 3 天有效期 + 版本号升到 132，旧图自动作废重拉。
     static final String[] POSTER_URLS = {
-            "http://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=20&page_start=0",
-            "http://movie.douban.com/j/search_subjects?type=tv&tag=%E5%9B%BD%E4%BA%A7%E5%89%A7&page_limit=20&page_start=0",
-            "http://movie.douban.com/j/search_subjects?type=movie&tag=%E5%8A%A8%E7%94%BB&page_limit=20&page_start=0"
+            "https://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=20&page_start=0", // 电影·热门
+            "https://movie.douban.com/j/search_subjects?type=tv&tag=%E5%9B%BD%E4%BA%A7%E5%89%A7&page_limit=20&page_start=0", // 电视剧·国产剧
+            "https://movie.douban.com/j/search_subjects?type=movie&tag=%E6%9C%80%E6%96%B0&page_limit=20&page_start=0" // 电影·最新
     };
-    /** v115: Android 4.4(API19) TLS 栈不支持 SHA256/SHA384 GCM 套件，豆瓣 HTTPS 必然握手失败，
-     *  豆瓣 HTTP 封面又直接 418 —— 改用 B 站排行榜 HTTP 明文接口 + hdslb HTTP 封面。
-     *  分区顺序与豆瓣一致：23=电影、11=电视剧、1=动画。 */
+    static final String[] POSTER_KEYS = { "\"cover\":\"", "\"cover\":\"", "\"cover\":\"" };
+    /** v132: Android 4.4(API19) TLS 栈握不上豆瓣，改走 B 站 HTTP 明文「最新投稿」接口（实时更新）。
+     *  分区与豆瓣三类对应：23=电影、11=电视剧、1=动画。 */
     static final String[] POSTER_URLS_KITKAT = {
-            "http://api.bilibili.com/x/web-interface/ranking/v2?rid=23&type=all",
-            "http://api.bilibili.com/x/web-interface/ranking/v2?rid=11&type=all",
-            "http://api.bilibili.com/x/web-interface/ranking/v2?rid=1&type=all"
+            "http://api.bilibili.com/x/web-interface/newlist?rid=23&ps=20&pn=1",
+            "http://api.bilibili.com/x/web-interface/newlist?rid=11&ps=20&pn=1",
+            "http://api.bilibili.com/x/web-interface/newlist?rid=1&ps=20&pn=1"
     };
-    /** v116: B 站部分 HTTP 端点会 307 跳 HTTPS（如 dynamic/region、search/default）。
-     *  ranking/v2 与 popular 实测保持 HTTP 200 明文，作为主源全失效时的兜底。 */
+    static final String[] POSTER_KEYS_KITKAT = { "\"pic\":\"", "\"pic\":\"", "\"pic\":\"" };
+    /** v132: 4.4 主源全空时的兜底 —— 只取实时数据：全站总榜(rid=0) + 热门分页。 */
     static final String[] POSTER_URLS_KITKAT_FALLBACK = {
+            "http://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all",
             "http://api.bilibili.com/x/web-interface/popular?ps=20&pn=1",
-            "http://api.bilibili.com/x/web-interface/popular?ps=20&pn=2",
-            "http://api.bilibili.com/x/web-interface/popular?ps=20&pn=3"
+            "http://api.bilibili.com/x/web-interface/popular?ps=20&pn=2"
     };
+    /** v132: 高版本豆瓣全空时的兜底（B 站 HTTPS 当前投稿，字段 pic）。 */
+    static final String[] POSTER_URLS_HTTPS_FALLBACK = {
+            "https://api.bilibili.com/x/web-interface/newlist?rid=23&ps=20&pn=1",
+            "https://api.bilibili.com/x/web-interface/newlist?rid=11&ps=20&pn=1",
+            "https://api.bilibili.com/x/web-interface/newlist?rid=1&ps=20&pn=1"
+    };
+    /** v132: 海报缓存有效期 3 天，过期自动重拉，长期跟随豆瓣/B站当前内容。 */
+    static final long POSTER_TTL_MS = 3L * 24 * 3600 * 1000L;
+    static final int POSTER_VER = 132;
     final List<String> posterFiles = new ArrayList<String>();
     volatile boolean posterLoading = false;
     Thread posterThread;
@@ -2414,12 +2427,13 @@ public class LauncherActivity extends Activity {
             java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
             // v71: 不再内置海报 —— 老版本(<=70)缓存的 24 张内置图作废，清一次，改为联网重新下载
             // v115: 4.4 改用 B 站 HTTP 源、高版本豆瓣改走 https，缓存版本升到 115 强制重拉一次
-            if (sp != null && sp.getInt("poster_ver", 0) < 115) {
+            // v132: 4.4 旧 ranking 榜数据停更导致海报全是老图，升到 132 强制清掉旧缓存重拉一次
+            if (sp != null && sp.getInt("poster_ver", 0) < POSTER_VER) {
                 try {
                     java.io.File[] old = dir.listFiles();
                     if (old != null) for (java.io.File f : old) { try { f.delete(); } catch (Throwable ig) {} }
                 } catch (Throwable ig) {}
-                sp.edit().putInt("poster_ver", 115).commit();
+                sp.edit().putInt("poster_ver", POSTER_VER).putLong("poster_at", 0L).commit();
                 cacheInvalidated = true;
             }
             posterFiles.clear();
@@ -2428,7 +2442,7 @@ public class LauncherActivity extends Activity {
             if (fs == null) return;
             java.util.List<String> names = new ArrayList<String>();
             for (java.io.File f : fs) {
-                if (f.isFile() && f.length() > 4096) names.add(f.getName());
+                if (f.isFile() && f.length() > 4096 && f.getName().endsWith(".jpg")) names.add(f.getName());
             }
             Collections.sort(names);
             for (String n : names) posterFiles.add(new java.io.File(dir, n).getAbsolutePath());
@@ -2446,11 +2460,16 @@ public class LauncherActivity extends Activity {
     /** v64: 后台拉 B 站榜单（电影→电视剧→国创→番剧 交错），下载封面存本地。 */
     void ensurePosters() { ensurePosters(false); }
 
-    /** v80/v117: 海报只在首次启动（没有缓存）时拉一次；
+    /** v80/v117/v132: 海报缓存不足或超过有效期（3 天）时后台更新；
      *  主线程只做连接态快检，真实外网探测放在后台线程，避免 NetworkOnMainThreadException。 */
     void ensurePosters(final boolean force) {
         if (posterLoading) return;
-        if (!force && posterFiles.size() >= Math.max(tiles.size(), 3)) return;
+        long savedAt = 0L;
+        try { if (sp != null) savedAt = sp.getLong("poster_at", 0L); } catch (Throwable ignored) {}
+        // v132: 缓存过期（3 天）即重拉，不再永久冻结在首次下载那天的海报
+        boolean stale = savedAt <= 0L || (System.currentTimeMillis() - savedAt) > POSTER_TTL_MS;
+        if (!force && !stale && posterFiles.size() >= Math.max(tiles.size(), 3)) return;
+        final boolean doForce = force || stale;
         if (!isNetworkReady()) {
             L.i("海报: 网络未连接，等待网络后自动下载");
             waitNetworkThenPosters();
@@ -2470,59 +2489,36 @@ public class LauncherActivity extends Activity {
                 // v115: API<=19 走 B 站 HTTP 明文源，高版本继续豆瓣
                 final boolean kitkat = android.os.Build.VERSION.SDK_INT <= 19;
                 final String[] sources = kitkat ? POSTER_URLS_KITKAT : POSTER_URLS;
+                final String[] keys = kitkat ? POSTER_KEYS_KITKAT : POSTER_KEYS;
                 final String pageReferer = kitkat ? "http://www.bilibili.com/" : "https://movie.douban.com/";
                 final String imgReferer = kitkat ? "http://www.bilibili.com/" : "http://movie.douban.com/";
-                final String imgKey = kitkat ? "\"pic\":\"" : "\"cover\":\"";
                 int perType = (need + 2) / 3 + 1;   // 每类各取这么多，够交错铺满
                 java.util.List<java.util.List<String>> all = new ArrayList<java.util.List<String>>();
-                for (String u : sources) {
-                    java.util.List<String> one = new ArrayList<String>();
+                for (int si = 0; si < sources.length; si++) {
+                    String u = sources[si];
                     try {
-                        String body = kitkat ? httpGet(u, pageReferer, false) : httpGet(u, pageReferer);
-                        if (body == null) { L.i("海报: 列表为空 " + u); continue; }
-                        // 豆瓣 "cover":"https://..."，B站 "pic":"http://..."（均可能含 \/ 转义）
-                        int from = 0, cnt = 0;
-                        while (cnt < perType) {
-                            int k = body.indexOf(imgKey, from);
-                            if (k < 0) break;
-                            int e = body.indexOf('"', k + imgKey.length());
-                            if (e < 0) break;
-                            String url = body.substring(k + imgKey.length(), e).replace("\\/", "/");
-                            // v115: 不再把 https 降级为 http（豆瓣 http 封面已返回 418）；
-                            // 4.4 走纯 http 链路，高版本由 tlsAnyFactory 正常握手 https
-                            if (kitkat ? url.startsWith("http://") : url.startsWith("http")) {
-                                if (!url.endsWith(".gif")) one.add(url);
-                            }
-                            from = e + 1;
-                            cnt++;
-                        }
-                    } catch (Throwable t) { L.e("海报: 解析失败 " + u + " " + t); }
-                    all.add(one);
+                        String body = httpGet(u, pageReferer, !kitkat);
+                        java.util.List<String> one = parsePosterUrls(body, keys[si], kitkat, perType);
+                        if (one.isEmpty()) L.i("海报: 列表为空 " + u);
+                        all.add(one);
+                    } catch (Throwable t) {
+                        L.e("海报: 解析失败 " + u + " " + t);
+                        all.add(new ArrayList<String>());
+                    }
                 }
-                // v116: 4.4 主源若被 307 跳 HTTPS（部分 B 站端点会这样），改用 popular 明文分页兜底
-                if (kitkat) {
-                    boolean any = false;
-                    for (java.util.List<String> one : all) if (!one.isEmpty()) any = true;
-                    if (!any) {
-                        L.i("海报: 榜单源无明文结果，改用 popular 兜底");
-                        for (String u : POSTER_URLS_KITKAT_FALLBACK) {
-                            java.util.List<String> one = new ArrayList<String>();
-                            try {
-                                String body = httpGet(u, pageReferer, false);
-                                if (body == null) continue;
-                                int from = 0, cnt = 0;
-                                while (cnt < perType) {
-                                    int k = body.indexOf("\"pic\":\"", from);
-                                    if (k < 0) break;
-                                    int e = body.indexOf('"', k + 7);
-                                    if (e < 0) break;
-                                    String url = body.substring(k + 7, e).replace("\\/", "/");
-                                    if (url.startsWith("http://") && !url.endsWith(".gif")) one.add(url);
-                                    from = e + 1;
-                                    cnt++;
-                                }
-                            } catch (Throwable t) { L.e("海报: 兜底解析失败 " + u + " " + t); }
-                            all.add(one);
+                // v132: 主源全部为空时按平台换实时兜底源（4.4：全站总榜 rid=0 + 热门分页；高版本：B 站 HTTPS 当前投稿）
+                boolean any = false;
+                for (java.util.List<String> one : all) if (!one.isEmpty()) any = true;
+                if (!any) {
+                    String[] fb = kitkat ? POSTER_URLS_KITKAT_FALLBACK : POSTER_URLS_HTTPS_FALLBACK;
+                    L.i("海报: 主源无结果，启用兜底源 " + fb.length + " 个");
+                    for (String u : fb) {
+                        try {
+                            String body = httpGet(u, kitkat ? pageReferer : "https://www.bilibili.com/", !kitkat);
+                            all.add(parsePosterUrls(body, "\"pic\":\"", kitkat, perType));
+                        } catch (Throwable t) {
+                            L.e("海报: 兜底解析失败 " + u + " " + t);
+                            all.add(new ArrayList<String>());
                         }
                     }
                 }
@@ -2536,23 +2532,35 @@ public class LauncherActivity extends Activity {
                 java.io.File dir = new java.io.File(getFilesDir(), "tile_poster");
                 if (!dir.exists()) dir.mkdirs();
                 int saved = 0;
-                int skipOk = 0;
                 for (int i = 0; i < merged.size() && i < need; i++) {
                     java.io.File dst = new java.io.File(dir, String.format("%02d.jpg", i));
-                    if (!force && dst.isFile() && dst.length() > 4096) { saved++; continue; }
-                    if (force) { try { dst.delete(); } catch (Throwable ig) {} }
-                    byte[] b = httpGetBytes(merged.get(i), imgReferer, 4 * 1024 * 1024, !kitkat);
+                    if (!doForce && dst.isFile() && dst.length() > 4096) { saved++; continue; }
+                    String imgUrl = merged.get(i);
+                    // v132: 兜底源是 B 站封面，Referer 必须用 B 站的，否则图床可能 403
+                    String ref = imgUrl.indexOf("hdslb.com") >= 0
+                            ? (kitkat ? "http://www.bilibili.com/" : "https://www.bilibili.com/") : imgReferer;
+                    byte[] b = httpGetBytes(imgUrl, ref, 4 * 1024 * 1024, !kitkat);
                     if (b == null || b.length < 4096) continue;
-                    java.io.FileOutputStream o = new java.io.FileOutputStream(dst);
-                    o.write(b); o.flush(); o.close();
-                    saved++;
+                    // v132: 先写临时文件再改名，刷新失败时保留旧海报，不会整屏退回卡通底图
+                    java.io.File tmp = new java.io.File(dir, String.format("%02d.jpg.tmp", i));
+                    try {
+                        java.io.FileOutputStream o = new java.io.FileOutputStream(tmp);
+                        o.write(b); o.flush(); o.close();
+                        if (dst.exists()) dst.delete();
+                        if (!tmp.renameTo(dst)) { tmp.delete(); continue; }
+                        saved++;
+                    } catch (Throwable t) {
+                        try { tmp.delete(); } catch (Throwable ig) {}
+                        L.w("海报写盘失败 " + dst.getName() + ": " + t);
+                    }
                 }
-                if (force) {
-                    // 清掉上次多出来的旧海报，避免错位循环
+                if (doForce) {
+                    // 清掉上次多出来的旧海报与残留临时文件，避免错位循环
                     java.io.File[] leftovers = dir.listFiles();
                     if (leftovers != null) {
                         for (java.io.File f : leftovers) {
                             String nm = f.getName();
+                            if (nm.endsWith(".tmp")) { try { f.delete(); } catch (Throwable ig) {} continue; }
                             if (!nm.endsWith(".jpg")) continue;
                             try {
                                 int idx = Integer.parseInt(nm.substring(0, nm.length() - 4));
@@ -2561,7 +2569,13 @@ public class LauncherActivity extends Activity {
                         }
                     }
                 }
-                L.i("海报下载: 候选 " + merged.size() + " 张，成功 " + saved);
+                L.i("海报下载: 候选 " + merged.size() + " 张，成功 " + saved + (doForce ? "（刷新）" : ""));
+                if (sp != null) {
+                    // 成功：记录本次刷新时间；全失败：推迟 1 分钟重试，避免无结果时 3~5 秒死循环重拉
+                    long mark = saved > 0 ? System.currentTimeMillis()
+                            : (System.currentTimeMillis() - POSTER_TTL_MS + 60 * 1000L);
+                    sp.edit().putLong("poster_at", mark).commit();
+                }
                 runOnUiThread(new Runnable() { public void run() {
                     loadPosterCache();
                     renderTiles();
@@ -2576,6 +2590,26 @@ public class LauncherActivity extends Activity {
             }
         } });
         posterThread.start();
+    }
+
+    /** v132: 从接口 JSON 文本里按 key 抽取封面地址；4.4 把 https 封面降为 http（hdslb 图床两种都通）。 */
+    java.util.List<String> parsePosterUrls(String body, String key, boolean kitkat, int limit) {
+        java.util.List<String> out = new ArrayList<String>();
+        if (body == null || body.length() == 0 || key == null) return out;
+        int from = 0;
+        while (out.size() < limit) {
+            int k = body.indexOf(key, from);
+            if (k < 0) break;
+            int e = body.indexOf('"', k + key.length());
+            if (e < 0) break;
+            String url = body.substring(k + key.length(), e).replace("\\/", "/");
+            from = e + 1;
+            if (kitkat && url.startsWith("https://")) url = "http://" + url.substring(8);
+            if (kitkat ? !url.startsWith("http://") : !url.startsWith("http")) continue;
+            if (url.endsWith(".gif")) continue;
+            out.add(url);
+        }
+        return out;
     }
 
     /** v80: 当前是否有可用网络（WIFI/移动网络已连接）。 */
@@ -2594,9 +2628,10 @@ public class LauncherActivity extends Activity {
     boolean isNetActuallyReady() {
         if (!isNetworkReady()) return false;
         final boolean kitkat = android.os.Build.VERSION.SDK_INT <= 19;
+        // v132: 探测地址同步换成实时源（4.4：B 站 newlist；高版本：豆瓣 https）
         String probe = kitkat
-                ? "http://api.bilibili.com/x/web-interface/ranking/v2?rid=23&type=all"
-                : "http://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=1&page_start=0";
+                ? "http://api.bilibili.com/x/web-interface/newlist?rid=23&ps=1&pn=1"
+                : "https://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=1&page_start=0";
         try {
             byte[] b = httpGetBytes(probe,
                     kitkat ? "http://www.bilibili.com/" : "https://movie.douban.com/",
@@ -2616,7 +2651,8 @@ public class LauncherActivity extends Activity {
             if (posterFiles.size() >= Math.max(tiles.size(), 3)) { netWaitRunning = false; return; }
             if (isNetworkReady()) {
                 netWaitRunning = false;
-                ensurePosters(true);
+                // v132: 不再强制 true —— 失败后按 poster_at 的 1 分钟重试间隔走，避免无结果时反复猛拉接口
+                ensurePosters(false);
                 return;
             }
             if (h != null) h.postDelayed(tick[0], 5000L);

@@ -141,6 +141,21 @@ public final class Shell {
         }
     }
 
+    /**
+     * v132: 截图落盘命令入口 —— 只持有截图锁 CAPTURE_LOCK，不占短命令锁 CMD_LOCK。
+     * 旧版 doScreenshot 走 Shell.exec("screencap -p 文件")，screencap 跑 1~3 秒期间一直占着 CMD_LOCK，
+     * 按键/点击只能干等（表现为遥控端按一下要 3 秒左右电视才反应）。拆到截图锁后与按键互不阻塞。
+     */
+    public static String execCapture(String cmd, long timeoutMs) {
+        if (timeoutMs < 100) timeoutMs = 100;
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (CAPTURE_LOCK) {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 20) return "[超时]";
+            return execRaw(cmd, left, true);
+        }
+    }
+
     // v90: 本地 ADB 引擎（设备自带的 network adb 127.0.0.1:5555）。
     // 无 root 或 /system nosuid 导致 su 无效时，用它拿到 shell 身份执行 input/screencap/am 等。
     private static volatile boolean adbEngine = true;

@@ -29,7 +29,14 @@ public final class AdbLocal {
     private final Socket sock;
     private final DataInputStream in;
     private final OutputStream out;
-    private int localId = 1;
+    /** v132: 所有写包串行（多通道并发时 OPEN/WRTE/OKAY/CLSE 共用同一 socket 输出流）。 */
+    private final Object writeLock = new Object();
+    private final java.util.concurrent.atomic.AtomicInteger nextId =
+            new java.util.concurrent.atomic.AtomicInteger(1);
+    /** v132: 通道表 —— 同一条 ADB 连接上可同时开多个通道（按键/点击 与 截图 互不排队）。 */
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Chan> chans =
+            new java.util.concurrent.ConcurrentHashMap<Integer, Chan>();
+    private volatile boolean dead = false;
 
     private AdbLocal(Socket s) throws IOException {
         this.sock = s;
@@ -46,38 +53,66 @@ public final class AdbLocal {
     // 在 Android 4.4 的 adbd 上是单连接模型，频繁重连会把其它 adb 客户端挤掉，
     // 表现就是「更新 ht-server 后别的设备连不上 adb」+ 「htremote adb 很慢」。
     //
-    // v131: 改用带超时的 ReentrantLock + 严格总预算（deadline）：
-    //   - 旧版 synchronized(POOL_LOCK) 无超时：截图/长命令占着连接时，按键只能干等；
-    //   - 旧版失败后无条件重试 2 次、每次都给满 timeoutMs：一次卡顿最坏 2×9s=18s，
-    //     远超遥控端 5s 的 HTTP 读超时；而且超时重试可能把按键注入两次。
-    //   现在：等待锁计入预算；超时立即放弃（不重试）；只有“复用的旧连接失效且没收到任何响应”才重连试一次。
-    private static final java.util.concurrent.locks.ReentrantLock POOL_LOCK =
+    // v131: 带超时的 ReentrantLock + 严格总预算（deadline）。
+    //
+    // v132: 根因重做 —— 旧版所有命令共用一把 POOL_LOCK、串行占用同一条 ADB 连接：
+    //   截图（screencap -p 经 exec: 通道，慢时 1~3 秒）还在读数据时，按键/点击只能干等锁，
+    //   一释放才轮到执行 → 遥控端表现为「有时候按键后电视 3 秒左右才反应」。
+    //   现在改为 ADB 协议原生支持的「单连接多通道」：一条 socket 上可以同时开多个 exec: 通道
+    //   （adbd 本来就按通道号多路复用，adb shell 与 adb sync 并行也是这个机制），
+    //   读线程按通道号把 WRTE/CLSE 分发给各通道的队列，写包用 writeLock 串行。
+    //   这样截图占着一条通道时，按键直接用另一条新通道立即执行，不再排队。
+    //   连接本身只在「没连接/连接已死」时才短锁内重建（CONN_LOCK，带预算）。
+    private static final java.util.concurrent.locks.ReentrantLock CONN_LOCK =
             new java.util.concurrent.locks.ReentrantLock();
     private static volatile AdbLocal shared;
-    /** 本次 runChannel 是否已收到过设备的响应包（用于区分“陈旧连接”与“已送达”）。 */
-    private volatile boolean sawPacket = false;
+    private static final byte[] EMPTY = new byte[0];
 
     private boolean alive() {
-        try { return sock != null && sock.isConnected() && !sock.isClosed(); }
+        try { return !dead && sock != null && sock.isConnected() && !sock.isClosed(); }
         catch (Throwable t) { return false; }
     }
 
     private static void drop(AdbLocal p) {
         if (p == null) return;
-        try { if (shared == p) shared = null; } catch (Throwable ignored) {}
-        p.close();
+        CONN_LOCK.lock();
+        try { if (shared == p) shared = null; } catch (Throwable ignored) {} finally { CONN_LOCK.unlock(); }
+        p.shutdown();
     }
 
-    /** 取（或建立）一条可复用的连接。调用方必须持有 POOL_LOCK。 */
-    private static AdbLocal ensure(int timeoutMs) {
-        if (shared != null && shared.alive()) return shared;
-        shared = null;
+    /** 取（或建立）可用连接；建连/握手耗时计入 deadline 预算。 */
+    private static AdbLocal acquire(long deadline) {
+        AdbLocal p = shared;
+        if (p != null && p.alive()) return p;
+        long left = deadline - System.currentTimeMillis();
+        if (left <= 150) return null;
+        boolean locked;
         try {
-            shared = connect(timeoutMs);
-        } catch (Throwable t) {
-            shared = null;
+            locked = CONN_LOCK.tryLock(left, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return null;
         }
-        return shared;
+        if (!locked) return null;
+        try {
+            p = shared;
+            if (p != null && p.alive()) return p;
+            if (p != null) { p.shutdown(); shared = null; }
+            left = deadline - System.currentTimeMillis();
+            if (left <= 150) return null;
+            int to = (int) Math.min(left, 3000); // 握手最多 3s，且不超过剩余预算
+            try {
+                p = connect(to);
+                p.startReader();
+                shared = p;
+                return p;
+            } catch (Throwable t) {
+                L.w("ADB 连接失败: " + t);
+                return null;
+            }
+        } finally {
+            CONN_LOCK.unlock();
+        }
     }
 
     /** 本地 5555 是否可达（adbd 在监听）。每 10 秒最多探测一次。
@@ -105,8 +140,14 @@ public final class AdbLocal {
     /** 强制下次重新探测（例如 root 检测「重新检测」时）。 */
     public static void resetCache() {
         lastCheck = 0L; lastOk = false;
-        POOL_LOCK.lock();
-        try { drop(shared); shared = null; } finally { POOL_LOCK.unlock(); }
+        CONN_LOCK.lock();
+        try {
+            AdbLocal p = shared;
+            shared = null;
+            if (p != null) p.shutdown();
+        } finally {
+            CONN_LOCK.unlock();
+        }
     }
 
     // ------------------------------------------------------------ 连接/握手
@@ -117,6 +158,8 @@ public final class AdbLocal {
         s.setSoTimeout(timeoutMs);
         AdbLocal p = new AdbLocal(s);
         p.handshake(timeoutMs);
+        // v132: 握手完成后读线程常驻，不能带 SO_TIMEOUT（空闲时会被误判成连接失败）
+        s.setSoTimeout(0);
         return p;
     }
 
@@ -165,103 +208,195 @@ public final class AdbLocal {
     }
 
     /**
-     * v131: 统一执行入口 —— 总耗时不超过 timeoutMs（含等待连接池、建连握手、通道读写）。
-     *   - 拿不到连接池（被别的长命令占用）且超预算 → 直接返回 null，不让调用方无限排队；
-     *   - SocketTimeoutException：不重试（命令可能已送达/卡住，重试=耗时翻倍 + 重复注入），丢弃连接让下一条用新连接；
-     *   - 其它异常：只有“复用旧连接 + 本次没收到任何响应包”才在剩余预算内重连试一次。
+     * v132: 统一执行入口 —— 每次调用在同一条 ADB 连接上开一条独立的 exec: 通道（adbd 原生多路复用），
+     * 截图、按键、点击各走各的通道并发执行，不再共用一把锁排队。
+     *   - 总耗时不超过 timeoutMs（含建连握手、通道读写）；
+     *   - 超时：只关掉本通道（发 CLSE），连接保留给其它通道继续用，不重试；
+     *   - 其它异常：连接已死则丢弃重建；只有“复用旧连接 + 本通道没收到任何响应包”才在剩余预算内重试一次；
+     *     新连接失败 / 已收到响应后失败都不重试，避免重复注入按键。
      */
     private static byte[] run(String cmd, long timeoutMs) {
         if (timeoutMs < 200) timeoutMs = 200;
         final long deadline = System.currentTimeMillis() + timeoutMs;
-        boolean locked;
-        try {
-            locked = POOL_LOCK.tryLock(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            return null;
-        }
-        if (!locked) return null;
-        try {
-            boolean reused = shared != null && shared.alive();
-            for (int attempt = 0; attempt < 2; attempt++) {
-                long left = deadline - System.currentTimeMillis();
-                if (left <= 80) return null;
-                AdbLocal p;
-                boolean fresh = false;
-                if (shared != null && shared.alive()) {
-                    p = shared;
-                } else {
-                    shared = null;
-                    p = ensure((int) Math.min(left, 3000)); // 握手最多 3s，且不超过剩余预算
-                    fresh = true;
-                    if (p == null) return null;
-                }
-                left = deadline - System.currentTimeMillis();
-                if (left <= 50) {
-                    if (fresh) drop(p);
-                    return null;
-                }
-                final long startAt = System.currentTimeMillis();
-                try {
-                    byte[] r = p.runChannel("exec:" + cmd + "\0", deadline);
-                    long cost = System.currentTimeMillis() - startAt;
-                    if (cost > 1200) L.w("ADB 执行偏慢 " + cost + "ms: " + cmd);
-                    return r;
-                } catch (java.net.SocketTimeoutException te) {
-                    // 超时：不重试。丢掉连接，下一条命令重新握手拿干净连接（“一快一慢交替”就是在这恢复的）
-                    drop(p);
-                    L.w("ADB 执行超时 " + (System.currentTimeMillis() - startAt) + "ms（已丢弃连接，下一条重建）: " + cmd);
-                    return null;
-                } catch (Throwable t) {
-                    boolean noResponse = !p.sawPacket;
-                    drop(p);
-                    L.w("ADB 执行失败(" + t.getClass().getSimpleName() + (noResponse ? "，无响应" : "，已收到响应") + "): " + cmd);
-                    // 新连接失败 / 已经收到过响应后失败：不重试，避免重复执行命令
-                    if (fresh || !reused || !noResponse) return null;
-                    reused = false; // 第二轮是新连接，再失败就直接返回
-                }
+        boolean allowRetry = true;
+        while (true) {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 60) return null;
+            AdbLocal before = shared;
+            AdbLocal p = acquire(deadline);
+            if (p == null) return null;
+            boolean fresh = (p != before);
+            Chan ch = null;
+            final long startAt = System.currentTimeMillis();
+            try {
+                ch = p.openChannel("exec:" + cmd + "\0");
+                byte[] r = p.readChannel(ch, deadline);
+                long cost = System.currentTimeMillis() - startAt;
+                if (cost > 1200) L.w("ADB 执行偏慢 " + cost + "ms: " + cmd);
+                return r;
+            } catch (java.net.SocketTimeoutException te) {
+                // 超时：只关本通道（发 CLSE 让 adbd 结束该服务），连接保留给其它通道，不重试
+                try { p.closeChannel(ch); } catch (Throwable ignored) {}
+                L.w("ADB 执行超时 " + (System.currentTimeMillis() - startAt) + "ms（仅关闭本通道，连接保留）: " + cmd);
+                return null;
+            } catch (Throwable t) {
+                boolean noResponse = (ch == null) || !ch.sawAnyPacket;
+                try { if (ch != null) p.closeChannel(ch); } catch (Throwable ignored) {}
+                if (!p.alive()) drop(p);
+                L.w("ADB 执行失败(" + t.getClass().getSimpleName() + (noResponse ? "，无响应" : "，已收到响应") + "): " + cmd);
+                // 新连接失败 / 已收到响应后失败：不重试，避免重复执行命令
+                if (fresh || !noResponse || !allowRetry) return null;
+                allowRetry = false;
+                if (deadline - System.currentTimeMillis() <= 200) return null;
             }
-            return null;
-        } finally {
-            POOL_LOCK.unlock();
         }
     }
 
-    private byte[] runChannel(String svc, long deadline) throws Exception {
-        int myId = localId++;
-        sawPacket = false;
-        sendPkt("OPEN", myId, 0, svc.getBytes("UTF-8"));
+    /** v132: 一条 ADB 通道（OPEN / WRTE / OKAY / CLSE），由读线程投递数据块。 */
+    private static final class Chan {
+        final int id;
+        volatile int remoteId = 0;
+        volatile boolean sawAnyPacket = false;
+        private final java.util.LinkedList<byte[]> queue = new java.util.LinkedList<byte[]>();
+        private boolean closed = false;
+        private String err = null;
+
+        Chan(int id) { this.id = id; }
+
+        synchronized boolean drained() { return queue.isEmpty() && closed; }
+
+        synchronized void offer(byte[] chunk) {
+            if (closed) return;
+            queue.add(chunk);
+            notifyAll();
+        }
+
+        synchronized void finish(String reason) {
+            if (closed) return;
+            closed = true;
+            err = reason;
+            notifyAll();
+        }
+
+        /** 取下一块数据；返回 null 表示设备已正常 CLSE（命令结束）。 */
+        synchronized byte[] take(long deadline) throws Exception {
+            while (queue.isEmpty()) {
+                if (closed) {
+                    if (err != null) throw new IOException(err);
+                    return null;
+                }
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) throw new java.net.SocketTimeoutException("exec 超时");
+                wait(Math.min(left, 200));
+            }
+            return queue.removeFirst();
+        }
+    }
+
+    private Chan openChannel(String svc) throws IOException {
+        if (!alive()) throw new IOException("ADB 连接已断开");
+        int id = nextId.getAndIncrement();
+        if (id <= 0) { nextId.set(2); id = 1; }
+        Chan ch = new Chan(id);
+        chans.put(id, ch);
+        try {
+            sendPkt("OPEN", id, 0, svc.getBytes("UTF-8"));
+        } catch (IOException e) {
+            chans.remove(id);
+            ch.finish(e.toString());
+            dead = true;
+            try { sock.close(); } catch (Throwable ignored) {}
+            throw e;
+        }
+        return ch;
+    }
+
+    private byte[] readChannel(Chan ch, long deadline) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         while (true) {
-            long left = deadline - System.currentTimeMillis();
-            if (left <= 0) throw new java.net.SocketTimeoutException("exec 超时");
-            sock.setSoTimeout((int) Math.min(Integer.MAX_VALUE, left));
-            String cmd = readCmd();
-            sawPacket = true;
-            int a0 = readInt();
-            int a1 = readInt();
-            int len = readInt();
-            skipChecksumAndMagic();
-            if ("OKAY".equals(cmd)) {
-                if (len > 0) skipN(len);
-            } else if ("WRTE".equals(cmd)) {
-                byte[] p = len > 0 ? readN(len) : new byte[0];
-                bos.write(p);
-                sendPkt("OKAY", a1, a0, new byte[0]);
-            } else if ("CLSE".equals(cmd)) {
-                if (len > 0) skipN(len);
-                sendPkt("CLSE", a1, a0, new byte[0]);
-                break;
-            } else {
-                if (len > 0) skipN(len);
+            if (System.currentTimeMillis() >= deadline && !ch.drained()) {
+                throw new java.net.SocketTimeoutException("exec 超时");
             }
+            byte[] chunk = ch.take(deadline);
+            if (chunk == null) break;
+            bos.write(chunk);
         }
+        chans.remove(ch.id);
         return bos.toByteArray();
     }
 
-    public void close() {
+    private void closeChannel(Chan ch) {
+        if (ch == null) return;
+        chans.remove(ch.id);
+        ch.finish(null);
+        try { sendPkt("CLSE", ch.id, ch.remoteId, EMPTY); } catch (Throwable ignored) {}
+    }
+
+    /** v132: 常驻读线程 —— 所有包都在这里读，再按通道号 (arg1 = 本端 localId) 分发给对应通道。 */
+    private void startReader() {
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() { readerLoop(); }
+        }, "adb-local-reader");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void readerLoop() {
+        String reason = "连接关闭";
+        try {
+            while (true) {
+                String cmd = readCmd();
+                int a0 = readInt();
+                int a1 = readInt();
+                int len = readInt();
+                skipChecksumAndMagic();
+                if (len < 0 || len > 16 * 1024 * 1024) throw new IOException("包长度异常 " + len);
+                byte[] payload = len > 0 ? readN(len) : EMPTY;
+                if ("WRTE".equals(cmd)) {
+                    Chan ch = chans.get(a1);
+                    if (ch != null) {
+                        ch.remoteId = a0;
+                        ch.sawAnyPacket = true;
+                    }
+                    // 必须先 ACK（ADB 流控：设备收到 OKAY 才会继续发下一块）
+                    sendPkt("OKAY", a1, a0, EMPTY);
+                    if (ch != null) ch.offer(payload);
+                } else if ("OKAY".equals(cmd)) {
+                    Chan ch = chans.get(a1);
+                    if (ch != null) { ch.remoteId = a0; ch.sawAnyPacket = true; }
+                } else if ("CLSE".equals(cmd)) {
+                    Chan ch = chans.get(a1);
+                    if (ch != null) {
+                        ch.remoteId = a0;
+                        ch.sawAnyPacket = true;
+                        sendPkt("CLSE", a1, a0, EMPTY);
+                        ch.finish(null);
+                    }
+                }
+                // 握手之后不应再出现 AUTH/CNXN 等，直接忽略
+            }
+        } catch (Throwable t) {
+            reason = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : " " + t.getMessage());
+        }
+        dead = true;
+        String why = "ADB 连接断开(" + reason + ")";
+        if (!chans.isEmpty()) {
+            for (Chan c : chans.values()) c.finish(why);
+            chans.clear();
+        }
         try { sock.close(); } catch (Throwable ignored) {}
     }
+
+    private void shutdown() {
+        dead = true;
+        try { sock.close(); } catch (Throwable ignored) {}
+        if (!chans.isEmpty()) {
+            for (Chan c : chans.values()) c.finish("ADB 连接已关闭");
+            chans.clear();
+        }
+    }
+
+    public void close() { shutdown(); }
 
     // ------------------------------------------------------------ 包读写
 
@@ -278,8 +413,11 @@ public final class AdbLocal {
         for (int i = 0; i < 4; i++) m = (m << 8) | (255 - (c[i] & 0xff));
         bb.putInt(m);
         bb.put(payload);
-        out.write(bb.array());
-        out.flush();
+        byte[] pkt = bb.array();
+        synchronized (writeLock) {   // v132: 多通道并发写同一条 socket 时串行化整包
+            out.write(pkt);
+            out.flush();
+        }
     }
 
     private String readCmd() throws IOException {
