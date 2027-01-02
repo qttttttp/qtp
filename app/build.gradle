@@ -9,8 +9,11 @@ android {
         // 安卓 4.0 (Ice Cream Sandwich) = API 14
         minSdkVersion 14
         targetSdkVersion 28
-        versionCode 1
-        versionName '1.0'
+        // v124: 刷机包把 htserver.apk 刷进了 /system/app，system 包 versionCode=1。
+        // 若更新包也是 1，重启后系统重新扫描会回退到系统包（更新丢失）。
+        // 这里把更新包版本抬到 124，保证高于系统包、重启后安装保留。
+        versionCode 124
+        versionName '1.24'
     }
 
     buildTypes {

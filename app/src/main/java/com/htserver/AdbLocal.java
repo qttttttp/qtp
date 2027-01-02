@@ -42,26 +42,53 @@ public final class AdbLocal {
     private static volatile long lastCheck = 0L;
     private static volatile boolean lastOk = false;
 
+    // v124: 持久连接池（单连接复用）—— 旧实现每条命令都新建 TCP 并重做 RSA 握手，
+    // 在 Android 4.4 的 adbd 上是单连接模型，频繁重连会把其它 adb 客户端挤掉，
+    // 表现就是「更新 ht-server 后别的设备连不上 adb」+ 「htremote adb 很慢」。
+    private static final Object POOL_LOCK = new Object();
+    private static AdbLocal shared;
+
+    private boolean alive() {
+        try { return sock != null && sock.isConnected() && !sock.isClosed(); }
+        catch (Throwable t) { return false; }
+    }
+
+    private static void drop(AdbLocal p) {
+        if (p == null) return;
+        try { if (shared == p) shared = null; } catch (Throwable ignored) {}
+        p.close();
+    }
+
+    /** 取（或建立）一条可复用的连接。调用方必须持有 POOL_LOCK。 */
+    private static AdbLocal ensure(int timeoutMs) {
+        if (shared != null && shared.alive()) return shared;
+        shared = null;
+        try {
+            shared = connect(timeoutMs);
+        } catch (Throwable t) {
+            shared = null;
+        }
+        return shared;
+    }
+
     /** 本地 5555 是否可达（adbd 在监听）。每 10 秒最多探测一次。 */
     public static boolean available() {
         long t = System.currentTimeMillis();
         if (t - lastCheck < 10000L) return lastOk;
         lastCheck = t;
-        Socket s = null;
-        try {
-            s = new Socket();
-            s.connect(new InetSocketAddress("127.0.0.1", PORT), 600);
-            lastOk = true;
-        } catch (Throwable e) {
-            lastOk = false;
-        } finally {
-            if (s != null) try { s.close(); } catch (Throwable ignored) {}
+        synchronized (POOL_LOCK) {
+            if (shared != null && shared.alive()) { lastOk = true; return true; }
+            AdbLocal p = ensure(600);
+            lastOk = (p != null);
+            return lastOk;
         }
-        return lastOk;
     }
 
     /** 强制下次重新探测（例如 root 检测「重新检测」时）。 */
-    public static void resetCache() { lastCheck = 0L; lastOk = false; }
+    public static void resetCache() {
+        lastCheck = 0L; lastOk = false;
+        synchronized (POOL_LOCK) { drop(shared); shared = null; }
+    }
 
     // ------------------------------------------------------------ 连接/握手
 
@@ -102,30 +129,38 @@ public final class AdbLocal {
 
     // ------------------------------------------------------------ 命令执行
 
-    /** 执行一条 shell 命令，返回 UTF-8 文本（失败返回 null）。 */
+    /** 执行一条 shell 命令，返回 UTF-8 文本（失败返回 null）。v124: 复用持久连接。 */
     public static String exec(String cmd, long timeoutMs) {
-        AdbLocal p = null;
-        try {
-            p = connect((int) Math.min(Math.max(timeoutMs, 2000), 15000));
-            byte[] b = p.runChannel("shell:" + cmd + "\0", (int) timeoutMs);
-            return b == null ? null : new String(b, "UTF-8");
-        } catch (Throwable t) {
+        synchronized (POOL_LOCK) {
+            int to = (int) Math.min(Math.max(timeoutMs, 2000), 15000);
+            for (int tryN = 0; tryN < 2; tryN++) {
+                AdbLocal p = ensure(to);
+                if (p == null) return null;
+                try {
+                    byte[] b = p.runChannel("shell:" + cmd + "\0", (int) timeoutMs);
+                    return b == null ? null : new String(b, "UTF-8");
+                } catch (Throwable t) {
+                    drop(p);   // 连接断了：丢掉，下一轮重建
+                }
+            }
             return null;
-        } finally {
-            if (p != null) p.close();
         }
     }
 
-    /** 执行 exec: 通道（二进制安全，用于 screencap -p）。 */
+    /** 执行 exec: 通道（二进制安全，用于 screencap -p）。v124: 复用持久连接。 */
     public static byte[] execBytes(String cmd, long timeoutMs) {
-        AdbLocal p = null;
-        try {
-            p = connect((int) Math.min(Math.max(timeoutMs, 2000), 15000));
-            return p.runChannel("exec:" + cmd + "\0", (int) timeoutMs);
-        } catch (Throwable t) {
+        synchronized (POOL_LOCK) {
+            int to = (int) Math.min(Math.max(timeoutMs, 2000), 15000);
+            for (int tryN = 0; tryN < 2; tryN++) {
+                AdbLocal p = ensure(to);
+                if (p == null) return null;
+                try {
+                    return p.runChannel("exec:" + cmd + "\0", (int) timeoutMs);
+                } catch (Throwable t) {
+                    drop(p);
+                }
+            }
             return null;
-        } finally {
-            if (p != null) p.close();
         }
     }
 
