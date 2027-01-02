@@ -123,6 +123,14 @@ public final class TouchInjector {
     }
 
     /** Android Framework KeyEvent keycode → Linux input KEY_* 值（常用导航/媒体键）。 */
+    private static void sleep(int ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static int linuxKey(int kc) {
         switch (kc) {
             case 19: return 103; // DPAD_UP   KEY_UP
