@@ -80,6 +80,14 @@ public final class TouchInjector {
         return "OK(sendevent)";
     }
 
+    private static void sleep(int ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private String sendSwipe(int x1, int y1, int x2, int y2, int durationMs) {
         String dev = env.touchDevice;
         Shell.exec("sendevent " + dev + " 3 0 " + x1 + "; sendevent " + dev + " 3 1 " + y1
